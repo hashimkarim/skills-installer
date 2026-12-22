@@ -1,16 +1,16 @@
-//! The `skillport` command: the skills CLI's arguments, for the parts that
+//! The `skill-stack` command: the skills CLI's arguments, for the parts that
 //! are ported. Anything else is refused by name, never ignored.
 
 use std::process::ExitCode;
 
-use skillport::{Env, Error, R};
+use skill_stack::{Env, Error, R};
 
-const USAGE: &str = "skillport: a Rust port of the skills CLI (work in progress)
+const USAGE: &str = "skill-stack: a Rust port of the skills CLI (work in progress)
 
-  skillport add https://github.com/OWNER/REPO/tree/COMMIT -s NAME... -y [-g | -p]
-  skillport add https://github.com/OWNER/REPO/tree/COMMIT -l
-  skillport update NAME -g -y
-  skillport --version
+  skill-stack add https://github.com/OWNER/REPO/tree/COMMIT -s NAME... -y [-g | -p]
+  skill-stack add https://github.com/OWNER/REPO/tree/COMMIT -l
+  skill-stack update NAME -g -y
+  skill-stack --version
 
 COMMIT is a full 40-character commit. For anything else, use npx skills.";
 
@@ -26,7 +26,7 @@ fn dispatch(args: &[String]) -> R<()> {
     let Some((cmd, rest)) = args.split_first() else { println!("{USAGE}"); return Ok(()) };
     match cmd.as_str() {
         "-h" | "--help" | "help" => println!("{USAGE}"),
-        "-v" | "--version" => println!("{} (matches skills {})", env!("CARGO_PKG_VERSION"), skillport::MATCHES),
+        "-v" | "--version" => println!("{} (matches skills {})", env!("CARGO_PKG_VERSION"), skill_stack::MATCHES),
         "add" | "a" => add(rest)?,
         "update" | "upgrade" => update(rest)?,
         other => return Err(format!("{other} isn't supported yet; use npx skills {other}").into()),
@@ -65,7 +65,7 @@ fn source(words: &[String]) -> R<(String, String)> {
     let [url] = words else { return Err(USAGE.into()) };
     let parts: Vec<&str> = url.strip_prefix("https://github.com/").unwrap_or("").split('/').collect();
     match parts[..] {
-        [owner, repo, "tree", pin] if skillport::is_source(&format!("{owner}/{repo}"), pin) => Ok((format!("{owner}/{repo}"), pin.into())),
+        [owner, repo, "tree", pin] if skill_stack::is_source(&format!("{owner}/{repo}"), pin) => Ok((format!("{owner}/{repo}"), pin.into())),
         _ => Err(format!("{url} isn't a source this supports yet: give https://github.com/OWNER/REPO/tree/COMMIT, or use npx skills").into()),
     }
 }
@@ -75,13 +75,13 @@ fn add(args: &[String]) -> R<()> {
     let (repo, pin) = source(&f.words)?;
     let env = Env::of_process();
     if f.list {
-        for s in skillport::list(&env, &repo, &pin)? { println!("{}\n  {}", s.name, s.description) }
+        for s in skill_stack::list(&env, &repo, &pin)? { println!("{}\n  {}", s.name, s.description) }
         return Ok(());
     }
     if f.skills.is_empty() || !f.yes { return Err("choosing skills interactively isn't supported yet: name them with -s, and pass -y".into()) }
     if f.skills.iter().any(|s| s.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!'])) { return Err("-s patterns aren't supported yet: give whole names".into()) }
     let project = if f.global { None } else { Some(std::env::current_dir().map_err(|e| Error::from(format!("no working folder: {e}")))?.to_string_lossy().into_owned()) };
-    skillport::add(&home(&env)?, &env, &repo, &pin, &f.skills, project.as_deref(), true)
+    skill_stack::add(&home(&env)?, &env, &repo, &pin, &f.skills, project.as_deref(), true)
 }
 
 fn update(args: &[String]) -> R<()> {
@@ -89,5 +89,5 @@ fn update(args: &[String]) -> R<()> {
     let [name] = &f.words[..] else { return Err("updating several skills at once isn't supported yet: give one name".into()) };
     if !f.global || !f.yes { return Err("only -g -y is supported yet; use npx skills".into()) }
     let env = Env::of_process();
-    skillport::update(&home(&env)?, &env, name, true)
+    skill_stack::update(&home(&env)?, &env, name, true)
 }

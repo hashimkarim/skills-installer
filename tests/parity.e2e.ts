@@ -1,5 +1,5 @@
-// Opt-in, real network: SKILLPORT_E2E=1 node --test tests/parity.e2e.ts
-// The same arguments to skillport and to the real skills CLI, each in its own
+// Opt-in, real network: SKILL_STACK_E2E=1 node --test tests/parity.e2e.ts
+// The same arguments to skill-stack and to the real skills CLI, each in its own
 // throwaway HOME, must leave the same files, modes, links and locks (times
 // aside). A command is ported when it has a case here.
 import { strict as assert } from "node:assert";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BIN, envOf, exec, home, ok, snapshot } from "./lib.ts";
 
-const opts = { skip: process.env.SKILLPORT_E2E !== "1" && "set SKILLPORT_E2E=1 to run", timeout: 15 * 60_000 };
+const opts = { skip: process.env.SKILL_STACK_E2E !== "1" && "set SKILL_STACK_E2E=1 to run", timeout: 15 * 60_000 };
 const AGENTS = [".claude", ".codex", ".gemini", ".cursor"];
 // The release to compare with is the one the binary says it matches.
 const version = async () => /matches skills ([\d.]+)/.exec(ok(await exec(BIN, ["--version"], process.cwd(), process.env)))![1];

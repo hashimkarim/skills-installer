@@ -28,5 +28,5 @@ jobs:
       - name: The same as the real tool
         run: node --test tests/parity.e2e.ts
         env:
-          SKILLPORT_E2E: "1"
+          SKILL_STACK_E2E: "1"
           GITHUB_TOKEN: ${{ github.token }}

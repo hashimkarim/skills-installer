@@ -3,7 +3,7 @@
 //! Each URL is checked against those shapes before a socket opens. API calls
 //! that GitHub refuses (rate limit, 401, 404) are retried as the skills CLI
 //! retries them: with GITHUB_TOKEN or GH_TOKEN, then through `gh api`.
-//! SKILLPORT_FETCH_BASE sends the same paths to a loopback server, for tests.
+//! SKILL_STACK_FETCH_BASE sends the same paths to a loopback server, for tests.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -53,7 +53,7 @@ pub fn allowed(url: &str) -> bool {
     p.len() == 2 && repo_ok(p[0], p[1])
 }
 
-/// The SKILLPORT_FETCH_BASE origin, refused unless it is plain http on a loopback address.
+/// The SKILL_STACK_FETCH_BASE origin, refused unless it is plain http on a loopback address.
 fn loopback_base(base: &str) -> R<String> {
     if let Ok(u) = url::Url::parse(base) {
         let empty = |s: Option<&str>| s.is_none_or(str::is_empty);
@@ -61,10 +61,10 @@ fn loopback_base(base: &str) -> R<String> {
             return Ok(u.origin().ascii_serialization());
         }
     }
-    bail!("SKILLPORT_FETCH_BASE must be http://127.0.0.1:<port> or http://[::1]:<port> (loopback only)")
+    bail!("SKILL_STACK_FETCH_BASE must be http://127.0.0.1:<port> or http://[::1]:<port> (loopback only)")
 }
 
-/// Fetches from GitHub, or with SKILLPORT_FETCH_BASE set, sends the same paths to that loopback origin.
+/// Fetches from GitHub, or with SKILL_STACK_FETCH_BASE set, sends the same paths to that loopback origin.
 pub struct Fetcher {
     base: Option<String>,
     /// The environment `gh` runs in, and where GITHUB_TOKEN or GH_TOKEN comes from.
@@ -74,7 +74,7 @@ pub struct Fetcher {
 }
 impl Fetcher {
     pub fn new(env: &Env) -> R<Self> {
-        Ok(Fetcher { base: env.some("SKILLPORT_FETCH_BASE").map(loopback_base).transpose()?, env: env.clone(), rate_limited: Cell::new(false) })
+        Ok(Fetcher { base: env.some("SKILL_STACK_FETCH_BASE").map(loopback_base).transpose()?, env: env.clone(), rate_limited: Cell::new(false) })
     }
     /// None when it couldn't be reached, answered with a redirect, or isn't a URL of these shapes. A GitHub API call that
     /// is refused is retried with the user's credentials (`fetchFirstGitHubApi`).
@@ -103,7 +103,7 @@ impl Fetcher {
     /// The answer, and whether it says the hourly API limit is spent.
     fn fetch(&self, url: &str, token: Option<&str>) -> Option<(Fetched, bool)> {
         let target = self.target(url);
-        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).proxy(None).timeout_global(Some(TIMEOUT)).user_agent("skillport").build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).proxy(None).timeout_global(Some(TIMEOUT)).user_agent("skill-stack").build().into();
         let mut req = agent.get(target).header("accept", if url.starts_with(TREES) { "application/vnd.github+json" } else { "text/plain" });
         if let Some(t) = token { req = req.header("authorization", format!("Bearer {t}")) }
         let mut res = req.call().ok()?;
@@ -122,7 +122,7 @@ impl Fetcher {
     pub fn get_bytes(&self, url: &str) -> Option<(u16, Vec<u8>)> {
         if !allowed(url) || !url.starts_with(CODELOAD) { return None }
         let target = self.target(url);
-        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).proxy(None).timeout_global(Some(TARBALL_TIMEOUT)).user_agent("skillport").build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).proxy(None).timeout_global(Some(TARBALL_TIMEOUT)).user_agent("skill-stack").build().into();
         let mut res = agent.get(target).call().ok()?;
         let status = res.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) { return None }

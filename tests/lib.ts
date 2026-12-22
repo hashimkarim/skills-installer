@@ -11,9 +11,9 @@ import { gzipSync } from "node:zlib";
 
 export const ROOT = resolve(import.meta.dirname, "..");
 /** The binary under test. */
-export const BIN = resolve(process.env.SKILLPORT_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skillport.exe" : "skillport"));
+export const BIN = resolve(process.env.SKILL_STACK_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skill-stack.exe" : "skill-stack"));
 
-const TMP = mkdtempSync(join(tmpdir(), "skillport-"));
+const TMP = mkdtempSync(join(tmpdir(), "skill-stack-"));
 process.on("exit", () => rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }));
 export const temp = (name: string) => mkdtempSync(join(TMP, `${name}-`));
 
