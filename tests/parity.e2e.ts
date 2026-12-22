@@ -8,41 +8,8 @@ import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { before, test } from "node:test";
-import { BIN, envOf, exec, home, Hub, realPackage, skillMd, snapshot } from "./lib.ts";
-
-const opts = { skip: process.env.SKILL_STACK_E2E !== "1" && "set SKILL_STACK_E2E=1 to run", timeout: 15 * 60_000 };
-const AGENTS = [".claude", ".codex", ".gemini", ".cursor"];
-const CREDENTIALS = Object.fromEntries(["GITHUB_TOKEN", "GH_TOKEN", "GH_CONFIG_DIR"].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-type Env = NodeJS.ProcessEnv;
-const env = (h: string, extra: Env = {}) => envOf(h, { DISABLE_TELEMETRY: "1", ...CREDENTIALS, ...extra });
-const theirs = async (h: string, cwd: string, args: string[], extra?: Env) => exec(process.execPath, [join(await realPackage(), "bin", "cli.mjs"), ...args], cwd, env(h, extra));
-const ours = (h: string, cwd: string, args: string[], extra?: Env) => exec(BIN, args, cwd, env(h, extra));
-
-type How = {
-  agents?: string[]; project?: boolean; env?: Env; prepare?: (home: string) => void;
-  /** Both must fail, and both must say this. */
-  fails?: RegExp;
-  /** Both must print this. */
-  says?: RegExp;
-  /** What must be left behind, so that two empty results don't pass for sameness. Default: some skill. */
-  leaves?: RegExp | false;
-};
-/** `args` run by both, in `project` when given, then the two HOMEs compared. */
-async function same(args: string[], { agents = AGENTS, project = false, prepare = () => {}, env, fails, says, leaves = /skills\// }: How = {}) {
-  const homes = [home(agents), home(agents)];
-  for (const h of homes) { prepare(h); mkdirSync(join(h, "proj"), { recursive: true }); }
-  const cwd = (h: string) => (project ? join(h, "proj") : h);
-  const [a, b] = await Promise.all([theirs(homes[0], cwd(homes[0]), args, env), ours(homes[1], cwd(homes[1]), args, env)]);
-  const both = `${args.join(" ")}\n--- theirs (${a.status})\n${a.stdout}${a.stderr}\n--- ours (${b.status})\n${b.stdout}${b.stderr}`;
-  assert.equal(a.status, fails ? 1 : 0, both);
-  assert.equal(b.status, a.status, both);
-  for (const r of [fails, says]) if (r) for (const x of [a, b]) assert.match(x.stdout + x.stderr, r, both);
-  // npm's cache and gh's device id aren't the installer's.
-  const [x, y] = homes.map((h) => snapshot(h, [".npm", ".cache", ".local"]));
-  if (leaves && !fails) assert.ok(x.some((l) => leaves.test(l)), `the skills CLI left nothing\n${both}`);
-  assert.deepEqual(y, x, both);
-  return { theirs: a, ours: b, homes };
-}
+import { AGENTS, type How, opts, same, theirs } from "./both.ts";
+import { home, Hub, skillMd, write } from "./lib.ts";
 
 const tree = (repo: string, commit: string) => `https://github.com/${repo}/tree/${commit}`;
 // Shapes that differ: a plugin marketplace of many skills, and a small repo.
@@ -138,6 +105,102 @@ test("add at a full commit, in either case, and never at a short one", opts, asy
   await same(["add", `${P}@${made.first.toUpperCase()}`, "-g", "-y"], { prepare });
   await same(["add", `${P}#${made.first.slice(0, 10)}`, "-g", "-y"], { prepare, fails: /Remote branch [0-9a-f]{10} not found/ });
   await same(["add", `${P}#${"0".repeat(40)}`, "-g", "-y"], { prepare, fails: /Failed to clone/ });
+});
+
+// Choosing: the agents, the skills, the scope, how they are put there, and what is printed.
+for (const [args, how] of [
+  [["-y", "-a", "claude-code"], {}], [["-y", "-a", "claude-code", "windsurf"], {}], [["-y", "-a", "*"], {}], [["--all"], {}], [["-y", "--agent=codex"], {}], [["-y", "-a", "claude-code", "--copy"], {}],
+  [["-y", "--copy"], {}], [["-y", "--symlink"], {}], [["-y", "--copy", "--symlink"], {}], [["-y", "-a", "claud-code"], { fails: /Did you mean claude-code\?/ }], [["-y", "-a", "nobody"], { fails: /Invalid agents: nobody/ }],
+  [["-y", "-s", "*"], {}], [["-y", "-s", "o*"], {}], [["-y", "-s", "{one,two}"], {}], [["-y", "-s", "h*"], { fails: /No matching skills/ }], [["-y", "-s", "hidden"], {}], [["-y", "--include-internal"], {}], [["-y", "--include-internal", "--no-include-internal"], {}],
+  [["-y", "--exclude", "one"], {}], [["-y", "--exclude", "t*,o*"], { leaves: false }], [["-y", "-s", "one", "--exclude", "one"], { leaves: false }], [["-y", "-s", "one", "two", "--exclude", "one"], {}], [["-l", "--exclude", "one"], { leaves: false }], [["-y", "--exclude", ","], { fails: /at least one skill name/ }],
+  [["-y", "--full-depth"], {}], [["-y", "--no-full-depth"], {}],
+  [["-y", "-s", "one", "--rename", "uno"], {}], [["-y", "--rename", "uno"], { fails: /--rename installs one skill/ }], [["-y", "-s", "one", "--rename", "Uno Dos"], { fails: /must be a skill name/ }],
+  [["-y", "-q"], {}], [["-y", "-q", "-s", "nope"], { fails: /No matching/ }], [["-q", "-l"], { fails: /--quiet must be used without --list/ }], [["-q", "-y", "--json"], { fails: /--quiet must be used without --json/ }],
+  [["-y", "--json"], {}], [["-y", "--json", "-s", "one", "nope"], { fails: /No matching skill found in source/ }], [["-y", "--json", "-s", "nope"], { fails: /No matching skills/ }], [["--json"], { fails: /requires --yes/ }], [["--json", "-y", "-l"], { fails: /cannot be combined with --list/ }], [["--json", "-y", "-s", "one", "--exclude", "one"], { leaves: false }],
+  [["-y", "--no-lockfile"], {}], [["-y", "--no-config", "--no-telemetry", "--bypass-audit"], {}], [["-y", "--audit"], {}], [["-y", "--metadata", '{"a":1}'], {}], [["-y", "--metadata", "{"], { fails: /--metadata must be valid JSON/ }],
+  [["-y", "--gitignore"], {}], [["-y", "--no-gitignore"], {}],
+  [["-y", "--nonsense"], { fails: /Unknown option: --nonsense/ }], [["-y", "--copy=1"], { fails: /does not take a value/ }], [["-y", "--rename"], { fails: /--rename requires a skill name/ }], [["-yz"], { fails: /Unknown option: -z/ }], [["-ys", "one"], {}],
+  [["-y", "-s", "one", "-s", "two"], {}],
+] as [string[], How][]) {
+  test(`add ${P} ${args.join(" ")}`, opts, async () => {
+    const prepare = (h: string) => hub.use(h);
+    await same(["add", P, "-g", ...args], { ...how, prepare });
+    await same(["add", P, ...args], { ...how, project: true, prepare });
+  });
+}
+for (const word of ["a", "i", "install"]) test(`${word} with a source is add`, opts, async () => { await same([word, `${P}@one`, "-g", "-y"], { prepare: (h) => hub.use(h) }); });
+test("add with no source", opts, async () => { for (const more of [[], ["-q"], ["--json"], ["-y", "--json"]]) await same(["add", ...more], { fails: /Missing required argument: source/ }); });
+test("add with nothing to choose with, and nobody to ask", opts, async () => { await same(["add", P, "-g"], { prepare: (h) => hub.use(h), fails: /stdin is not a TTY/ }); });
+test("add for Eve and its subagents", opts, async () => {
+  const eve = (h: string) => { hub.use(h); write(h, { "proj/agent/agent.ts": "x", "proj/agent/subagents/helper/agent.ts": "x", "proj/package.json": '{"dependencies":{"eve":"1"}}' }); };
+  for (const args of [["-y"], ["-y", "--subagent", "root"], ["-y", "--subagent", "helper"], ["-y", "--subagent", "helper", "root", "--json"], ["-y", "--subagent", "nobody"], ["-y", "-a", "claude-code", "--subagent", "helper"], ["-y", "-a", "eve", "--copy"]]) await same(["add", P, ...args], { project: true, prepare: eve });
+  await same(["add", P, "-g", "-y", "--subagent", "root"], { prepare: eve, fails: /./ });
+  await same(["add", P, "-y", "--subagent", "root"], { project: true, prepare: (h) => hub.use(h) });
+});
+// An agent running the tool gets its own skills, without questions.
+for (const [vars, id] of [[{ CLAUDECODE: "1" }, "claude-code"], [{ CODEX_CI: "1" }, "codex"], [{ GEMINI_CLI: "1" }, "gemini-cli"], [{ AI_AGENT: "cursor-cli", CURSOR_AGENT: "1" }, "cursor"], [{ AI_AGENT: "somebody" }, "unknown"], [{ REPL_ID: "1" }, "replit"]] as const) {
+  test(`add run by an agent: ${id}`, opts, async () => {
+    const prepare = (h: string) => hub.use(h);
+    await same(["add", P, "-g"], { env: vars, prepare });
+    await same(["add", P], { env: vars, project: true, prepare });
+    await same(["add", P, "-a", "windsurf"], { env: vars, project: true, prepare });
+    await same(["add", P, "-g", "--json"], { env: vars, prepare });
+  });
+}
+test("add beside what an earlier add left: again, another way, and over a category folder", opts, async () => {
+  for (const [first, then] of [[["-y"], ["-y"]], [["-y", "--copy"], ["-y"]], [["-y"], ["-y", "--copy"]], [["-y", "-s", "one"], ["-y", "-s", "two", "-a", "codex"]]]) {
+    const seed = home(AGENTS);
+    hub.use(seed);
+    assert.equal((await theirs(seed, seed, ["add", P, "-g", ...first])).status, 0);
+    await same(["add", P, "-g", ...then], { prepare: (h) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true }) });
+  }
+  const category = (h: string) => { hub.use(h); write(h, { ".agents/skills/one/inner/SKILL.md": skillMd("inner"), ".claude/skills/two/inner/SKILL.md": skillMd("inner") }); };
+  await same(["add", P, "-g", "-y"], { prepare: category, fails: /category directory/ });
+  await same(["add", P, "-g", "-y", "--json"], { prepare: category, fails: /category directory/ });
+});
+
+// What is installed: listed, and removed.
+/** A HOME, and a project in it, where the real tool installed what `list` and `remove` tell apart. */
+let furnished: Promise<string> | undefined;
+const furnish = () => (furnished ??= (async () => {
+  const seed = home(AGENTS), at = join(seed, "proj");
+  hub.use(seed);
+  write(seed, { "proj/mine/local-one/SKILL.md": skillMd("local-one"), "proj/.claude/skills/untracked/SKILL.md": skillMd("untracked"), "proj/skills/one/SKILL.md": skillMd("one", "the project's own"), ".codex/skills/loose/SKILL.md": skillMd("loose") });
+  for (const [cwd, args] of [[seed, [P, "-g"]], [seed, ["made_up/links", "-g", "-a", "claude-code"]], [seed, ["made_up/root", "-g", "-s", "inner", "--rename", "outer"]], [at, [P]], [at, ["made_up/root", "--copy", "-a", "claude-code", "codex"]], [at, ["./mine"]]] as const) {
+    const r = await theirs(seed, cwd, ["add", ...args, "-y"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  const lock = join(at, "skills-lock.json"), l = JSON.parse(readFileSync(lock, "utf8"));
+  l.skills.gone = { ...l.skills.one, skillName: "went" };
+  l.skills.two.pluginName = "some-plugin";
+  writeFileSync(lock, JSON.stringify(l, null, 2) + "\n");
+  write(at, { ".agents/skills/two/more.md": "changed" });
+  return seed;
+})());
+const copyOf = async () => { const seed = await furnish(); return (h: string) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true }); };
+const both = async (args: string[], how: How = {}) => {
+  const prepare = await copyOf();
+  await same(args, { either: !how.fails, ...how, prepare });
+  await same(args, { either: !how.fails, ...how, project: true, prepare });
+};
+for (const args of [["list"], ["ls", "-g"], ["list", "-p"], ["list", "--json"], ["ls", "-g", "--json"], ["list", "-a", "claude-code"], ["list", "-a", "codex", "windsurf", "--json"], ["list", "-g", "-a", "universal"], ["list", "--no-config"]]) test(args.join(" "), opts, () => both(args));
+for (const [args, says] of [[["list", "-a", "nobody"], /Invalid agents: nobody/], [["list", "--yes"], /Unknown option: --yes/], [["list", "-a"], /-a requires an agent name/]] as const) test(args.join(" "), opts, () => both([...args], { fails: says }));
+test("list where nothing is installed, and where the lock file is broken", opts, async () => {
+  for (const args of [["list"], ["list", "-g"], ["list", "--json"], ["list", "-g", "--json"]]) {
+    await same(args, { leaves: false });
+    await same(args, { leaves: false, prepare: (h) => write(h, { "skills-lock.json": "{", ".agents/.skill-lock.json": "[]" }) });
+  }
+});
+for (const args of [["one"], ["one", "two"], ["ONE"], ["-s", "one", "--skill", "two"], [P], ["--all"], ["*"], ["-s", "*"], ["untracked"], ["loose"], ["nope"], ["one", "nope"], ["one", "-a", "claude-code"], ["one", "-a", "codex"], ["-a", "*", "one"], ["one", "--no-lockfile"], ["one", "-q"], ["nope", "-q"], ["gone"], ["rooted"], ["local-one"], ["outer"], ["a"]]) {
+  test(`remove ${args.join(" ")}`, opts, async () => { await both(["remove", ...args, "-y"]); await both(["rm", ...args, "-g", "-y"]); });
+}
+for (const [args, says] of [[["--all", "one"], /Cannot combine --all/], [["one", "-a", "nobody", "-y"], /Invalid agents: nobody/], [["one", "--force"], /Unknown option: --force/]] as const) test(`r ${args.join(" ")}`, opts, () => both(["r", ...args], { fails: says }));
+test("remove with nobody to ask, where nothing is installed, and by an agent", opts, async () => {
+  await both(["remove"]);
+  await both(["remove", "one"]);
+  await same(["remove", "one", "-y"], { leaves: false });
+  await same(["remove", "--all"], { leaves: false });
+  await both(["remove", "one"], { env: { CLAUDECODE: "1" } });
 });
 
 /** A HOME where the real tool installed `args`, then its copy and recorded hash went stale. */

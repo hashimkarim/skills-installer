@@ -1,33 +1,61 @@
 //! A Rust port of the skills CLI (vercel-labs/skills). What is ported, and
 //! what isn't yet, is in docs/parity.md.
 
+mod add;
 mod agents;
+mod archive;
 mod args;
+mod audit;
+mod batch;
 mod blob;
+mod cli;
+mod config;
+mod cx;
 mod discover;
+mod download;
+mod existing;
 mod fetch;
 mod fs;
 mod git;
+mod gitignore;
 mod glob;
 mod http;
+mod install;
+mod installed;
 mod js;
 mod json;
+mod library;
+mod lineage;
+mod list;
 mod locks;
-mod ops;
+mod notion;
+mod output;
 mod parse;
 #[macro_use]
 mod pat;
 mod path;
 mod place;
+mod prompt;
+mod prune;
+mod record;
+mod remove;
 mod resolve;
 mod run;
+mod shipped;
 mod source;
+mod sync;
+mod targets;
+mod term;
 mod ui;
+mod update;
+mod wellknown;
 mod yaml;
 mod yaml_write;
 
+#[doc(hidden)]
+pub use cli::run as cli;
 pub use fs::{Error, R};
-pub use ops::{add, add_from, list, list_from, update, Listed};
+pub use library::{add, add_from, list, list_from, update, Listed};
 pub use run::Env;
 
 /// Whether `repo` is `owner/name` and `pin` a full commit: what `add` and `list` take.

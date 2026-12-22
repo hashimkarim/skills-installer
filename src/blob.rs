@@ -9,13 +9,13 @@ use sha1::{Digest, Sha1};
 
 use crate::agents;
 use crate::discover::{is_internal, sanitize_metadata, skills_sh_paths, Skill, CONTAINER_SKIP};
-use crate::fetch::Fetcher;
+use crate::cx::Cx;
+use crate::ui::each;
 use crate::fs::R;
 use crate::js::encode_uri;
 use crate::json::Json;
 use crate::parse::{Kind, Source};
-use crate::run::Env;
-use crate::source::{self, Scratch};
+use crate::source::{self, Scratch, Tree};
 use crate::join;
 
 const OWNERS: [&str; 4] = ["vercel", "vercel-labs", "heygen-com", "remotion-dev"];
@@ -73,6 +73,9 @@ fn skill_paths(tree: &[Item], subpath: &str, extra: &[String]) -> Vec<String> {
     mds.iter().filter(|p| p.split('/').count() <= 6).map(|p| p.to_string()).collect()
 }
 
+/// The same for a whole tree as GitHub gives it.
+pub fn md_paths(tree: &Json) -> Vec<String> { skill_paths(&items(tree), "", &[]) }
+
 fn blob_sha(text: &str) -> String {
     let mut h = Sha1::new();
     h.update(format!("blob {}\0", text.len()));
@@ -96,7 +99,9 @@ fn current(tree: &[Item], md: &str, files: &[(String, String)]) -> bool {
 }
 
 /// What the snapshots gave: the skills written to a temp folder, GitHub's tree, and its commit when that is certain.
-pub struct Snapshot { pub scratch: Scratch, pub skills: Vec<Skill>, pub tree: Json, pub commit: Option<String> }
+pub struct Snapshot { pub scratch: Scratch, pub skills: Vec<Skill>, pub tree: Tree, pub commit: Option<String> }
+/// Why there were none: GitHub's tree couldn't be read, or something in them wasn't certain.
+pub enum NoBlob { NoTree(&'static str), Other }
 
 /// Picks among the skills a repo holds; None sends the whole install to a clone.
 pub type Pick<'a> = &'a dyn Fn(&[Skill]) -> Option<Vec<Skill>>;
@@ -106,23 +111,25 @@ pub fn applies(s: &Source) -> bool {
 }
 
 /// `tryBlobInstall`. `one`: the only skill wanted, by name. `Err` is a SKILL.md whose YAML doesn't parse.
-pub fn try_install(f: &Fetcher, s: &Source, one: Option<&str>, internal: bool, pick: Option<Pick>, env: &Env) -> R<Option<Snapshot>> {
-    let Some(repo) = s.owner_repo().filter(|r| s.git_ref.is_none() && crate::pat::api_repo(r)) else { return Ok(None) };
-    let Some((tree, branch)) = source::tree(f, &repo, None) else { return Ok(None) };
-    let list = items(&tree);
+pub fn try_install(cx: &Cx, s: &Source, one: Option<&str>, internal: bool, pick: Option<Pick>) -> R<Result<Snapshot, NoBlob>> {
+    let (f, no) = (&cx.f, Ok(Err(NoBlob::Other)));
+    let Some(repo) = s.owner_repo().filter(|r| s.git_ref.is_none() && crate::pat::api_repo(r)) else { return no };
+    let Some(tree) = source::tree(f, "github.com", &repo, None) else { return Ok(Err(NoBlob::NoTree(if f.rate_limited() { "rate-limited" } else { "tree-unavailable" }))) };
+    let branch = tree.branch.as_str();
+    let list = items(&tree.json);
     let sub = s.subpath.as_deref().unwrap_or("");
     let trimmed = sub.trim_end_matches('/');
     let config = if trimmed.is_empty() { "skills.sh.json".to_string() } else { format!("{trimmed}/skills.sh.json") };
-    let extra = if list.iter().any(|i| i.kind == "blob" && i.path == config) { f.raw(&repo, &branch, &config).and_then(|t| crate::json::parse(&t)).map(|c| skills_sh_paths(&c)).unwrap_or_default() } else { vec![] };
+    let extra = if list.iter().any(|i| i.kind == "blob" && i.path == config) { f.raw(&repo, branch, &config).and_then(|t| crate::json::parse(&t)).map(|c| skills_sh_paths(&c)).unwrap_or_default() } else { vec![] };
     let mut paths = skill_paths(&list, sub, &extra);
-    if paths.is_empty() { return Ok(None) }
+    if paths.is_empty() { return no }
     let want = one.map(slug).filter(|w| !w.is_empty());
     if let Some(w) = &want {
         let by_folder: Vec<String> = paths.iter().filter(|p| p.rsplit('/').nth(1).is_some_and(|d| slug(d) == *w)).cloned().collect();
         if !by_folder.is_empty() { paths = by_folder }
     }
-    let texts = each(&paths, |p| f_raw(env, &repo, &branch, p));
-    if pick.is_some() && paths.iter().zip(&texts).any(|(p, t)| t.as_ref().is_none_or(|t| !list.iter().any(|i| i.path == p && i.sha == blob_sha(t)))) { return Ok(None) }
+    let texts = each(&paths, |p| f.raw(&repo, branch, p));
+    if pick.is_some() && paths.iter().zip(&texts).any(|(p, t)| t.as_ref().is_none_or(|t| !list.iter().any(|i| i.path == p && i.sha == blob_sha(t)))) { return no }
     let mut skills: Vec<Skill> = Vec::new();
     for (path, text) in paths.iter().zip(texts) {
         let Some(text) = text.filter(|t| !t.is_empty()) else { continue };
@@ -131,26 +138,26 @@ pub fn try_install(f: &Fetcher, s: &Source, one: Option<&str>, internal: bool, p
         let (Some(name), Some(description)) = (field("name"), field("description")) else { continue };
         let hidden = is_internal(data.get("metadata"));
         if hidden && !internal { continue }
-        skills.push(Skill { name, description, path: String::new(), skill_md: path.rsplit('/').next().unwrap_or("SKILL.md").into(), plugin_name: None, internal: hidden, repo_path: Some(path.clone()) });
+        skills.push(Skill { name, description, path: String::new(), skill_md: path.rsplit('/').next().unwrap_or("SKILL.md").into(), plugin_name: None, internal: hidden, metadata: data.get("metadata").cloned(), repo_path: Some(path.clone()), link_root: None, renamed_from: None, whole: false, site: None });
     }
-    if skills.is_empty() { return Ok(None) }
-    if let Some(pick) = pick { match pick(&skills) { None => return Ok(None), Some(l) => skills = l } }
+    if skills.is_empty() { return no }
+    if let Some(pick) = pick { match pick(&skills) { None => return no, Some(l) => skills = l } }
     else if let Some(w) = &want && skills.iter().any(|s| slug(&s.name) == *w) { skills.retain(|s| slug(&s.name) == *w) }
     let lower = repo.to_lowercase();
     let (owner, name) = lower.split_once('/').expect("a repo");
-    let from = env.some("SKILLS_DOWNLOAD_URL").unwrap_or("https://skills.sh");
+    let from = cx.env.some("SKILLS_DOWNLOAD_URL").unwrap_or("https://skills.sh");
     let urls: Vec<String> = skills.iter().map(|s| { let g = encode_uri(&slug(&s.name)); if lower == SELF_HOSTED.0 { format!("{}{g}/snapshot.json", SELF_HOSTED.1) } else { format!("{from}/api/download/{}/{}/{g}", encode_uri(owner), encode_uri(name)) } }).collect();
-    let answers = each(&urls, |u| Fetcher::new(env).ok()?.json(u));
+    let answers = each(&urls, |u| f.json(u));
     let scratch = Scratch::new()?;
     let mask = source::umask();
     for (i, (s, answer)) in skills.iter_mut().zip(answers).enumerate() {
         let md = s.repo_path.clone().expect("set above");
-        let Some(files) = answer.as_ref().and_then(|a| a.get("files")).and_then(Json::as_arr) else { return Ok(None) };
+        let Some(files) = answer.as_ref().and_then(|a| a.get("files")).and_then(Json::as_arr) else { return no };
         let files: Option<Vec<(String, String)>> = files.iter().map(|f| Some((f.get("path")?.as_str()?.to_string(), f.get("contents")?.as_str()?.to_string()))).collect();
-        let Some(mut files) = files else { return Ok(None) };
+        let Some(mut files) = files else { return no };
         let at = folder(&md);
         if at.is_empty() { files.retain(|(p, _)| p.eq_ignore_ascii_case("skill.md")) }
-        if !current(&list, &md, &files) { return Ok(None) }
+        if !current(&list, &md, &files) { return no }
         let dir = join!(scratch.0, i.to_string(), "skill");
         crate::fs::mkdirs(&dir)?;
         for (path, text) in &files {
@@ -163,22 +170,8 @@ pub fn try_install(f: &Fetcher, s: &Source, one: Option<&str>, internal: bool, p
         }
         s.path = dir;
     }
-    let commit = source::commit_of(f, &repo, &tree, &branch);
-    Ok(Some(Snapshot { scratch, skills, commit, tree }))
-}
-
-fn f_raw(env: &Env, repo: &str, branch: &str, path: &str) -> Option<String> { Fetcher::new(env).ok()?.raw(repo, branch, path) }
-
-/// `Promise.all(list.map(…))`, a few at a time.
-pub fn each<T: Sync, U: Send>(list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
-    let mut out = Vec::with_capacity(list.len());
-    for part in list.chunks(16) {
-        std::thread::scope(|s| {
-            let jobs: Vec<_> = part.iter().map(|x| s.spawn(|| ask(x))).collect();
-            out.extend(jobs.into_iter().map(|j| j.join().expect("no panic")));
-        });
-    }
-    out
+    let commit = source::commit_of(f, "github.com", &repo, &tree);
+    Ok(Ok(Snapshot { scratch, skills, commit, tree }))
 }
 
 #[cfg(test)]

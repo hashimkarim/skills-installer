@@ -1,0 +1,6 @@
+[
+  [["_","-",",",";",":","!","?",".","'","\"","(",")","[","]","{","}","@","*","/","\\","&","#","%","`","^","+","<","=",">","|","~","$"," ","0","9","a","z","A","Z","b","B"],[" ","_","-",",",";",":","!","?",".","'","\"","(",")","[","]","{","}","@","*","/","\\","&","#","%","`","^","+","<","=",">","|","~","$","0","9","a","A","b","B","z","Z"]],
+  [["SKILL.md","scripts/a.sh","references/b.md","a","B","A","b","a-b","a_b","ab","a b","a1","a10","a2","_x","-x",".x","Zed","zed","éa","eb","é","e","E","É","src/index.ts","src-x/index.ts","src.x","LICENSE","license.txt","file-10","file-9","file_1"],["_x","-x",".x","a","A","a b","a_b","a-b","a1","a10","a2","ab","b","B","e","E","é","É","éa","eb","file_1","file-10","file-9","LICENSE","license.txt","references/b.md","scripts/a.sh","SKILL.md","src-x/index.ts","src.x","src/index.ts","zed","Zed"]],
+  [["one","One","ONE","oNe","two","tWo"],["one","oNe","One","ONE","two","tWo"]],
+  [["skill-a","skill","skills","Skill-A","skill.a","skill/a","skill:a","ß","ss","ø","o","p"],["o","ø","p","skill","skill-a","Skill-A","skill:a","skill.a","skill/a","skills","ss","ß"]]
+]

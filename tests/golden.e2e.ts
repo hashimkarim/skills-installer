@@ -47,3 +47,9 @@ console.log(JSON.stringify(cases.map(([kind, v]) => kind === "names" ? v : kind 
 golden("yaml", `
 const { setFrontmatterName } = await chunk("frontmatter"), { stringify } = createRequire(join(chunks, "x.js"))("yaml");
 console.log(JSON.stringify(cases.map((c) => c?.[0] === "name" && c.length === 3 ? setFrontmatterName(c[1], c[2]) : stringify(c))));`);
+
+golden("json-errors", `
+console.log(JSON.stringify(cases.map((c) => { try { JSON.parse(c); return ""; } catch (e) { return e.message; } })));`);
+
+golden("sorted", `
+console.log(JSON.stringify(cases.map((c) => [...c].sort((a, b) => a.localeCompare(b)))));`);

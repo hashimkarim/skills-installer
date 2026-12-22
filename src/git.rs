@@ -257,7 +257,7 @@ fn same_host_submodules(git: &Git, dir: &str, host: Option<&str>, depth: usize) 
         if path.is_some() {
             let declared = submodule_config(git, dir, &["-f", ".gitmodules"], "url");
             let shown: String = redacted(&crate::discover::sanitize_metadata(&redacted(declared.get(name).unwrap_or(url)))).chars().take(512).collect();
-            eprintln!("Skipping Git submodule on a different host than the repository: {shown}\nRun `skills config set -g git.submodules all` if you trust this repository");
+            crate::ui::warn(&coded!(SKILLS_SUBMODULE_OTHER_HOST, "Skipping Git submodule on a different host than the repository: {shown}").fix("Run `skills config set -g git.submodules all` if you trust this repository"));
         }
     }
     if take.is_empty() { return Ok(()) }
@@ -282,7 +282,7 @@ impl Cloner<'_> {
             Submodules::All => git.go(Some(dir), &["submodule", "update", "--init", "--recursive", "--depth", "1"]).map(drop),
             Submodules::SameHost => same_host_submodules(&git, dir, remote_host(url).as_deref(), 0),
         };
-        if done.is_err() { eprintln!("Warning: failed to initialize Git submodules; installed skills may be incomplete.") }
+        if done.is_err() { crate::ui::err_line("Warning: failed to initialize Git submodules; installed skills may be incomplete.") }
     }
     fn emptied(dir: &str) { let _ = fs::remove_dir_all(dir); let _ = fs::create_dir_all(dir); }
 
@@ -302,7 +302,7 @@ impl Cloner<'_> {
             return Err(coded!(SKILLS_GIT_CLONE_TIMEOUT, "Clone timed out after {}s. Common causes:\n  - Large repository: raise the timeout with SKILLS_CLONE_TIMEOUT_MS=600000 (10m)\n  - Slow network: retry, or clone manually and pass the local path to 'skills add'\n  - Private repo without credentials: ensure auth is configured\n      - For SSH: ssh-add -l (to check loaded keys)\n      - For HTTPS: gh auth status (if using GitHub CLI)", (self.limit.as_millis() as f64 / 1000.0).round()))
         }
         let repo = hub(url, self.env);
-        if !auth_failure(&said) { return Err(coded!(SKILLS_GIT_CLONE_FAILED, "Failed to clone {url}: {}", said.trim_end())) }
+        if !auth_failure(&said) { return Err(coded!(SKILLS_GIT_CLONE_FAILED, "Failed to clone {url}: {said}")) }
         if let Some(repo) = &repo && url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && is_github_host(&crate::parse::host_of(&u), self.env)) {
             Self::emptied(dir);
             if gh_clone(repo, dir, git_ref, &self.base, self.limit) { self.submodules(dir, url, &[]); return Ok(()) }
@@ -317,8 +317,8 @@ impl Cloner<'_> {
         }
         let host = repo.as_ref().map_or("github.com", |r| r.host.as_str());
         match &repo {
-            Some(r) if sso(&said) => return Err(coded!(SKILLS_GIT_SAML_SSO_BLOCKED, "GitHub blocked HTTPS access to {url} because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: npx skills add {}\n  - Verify access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh)),
-            Some(r) => return Err(coded!(SKILLS_GIT_AUTH_FAILED, "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: npx skills add {}\n  - Check access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh)),
+            Some(r) if sso(&said) => return Err(coded!(SKILLS_GIT_SAML_SSO_BLOCKED, "GitHub blocked HTTPS access to {url} because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: skills add {}\n  - Verify access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh)),
+            Some(r) => return Err(coded!(SKILLS_GIT_AUTH_FAILED, "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: skills add {}\n  - Check access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh)),
             None => return Err(coded!(SKILLS_GIT_AUTH_FAILED, "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@github.com'\n  - For HTTPS: Run 'gh auth login' or configure git credentials")),
         }
     }
@@ -343,6 +343,30 @@ fn rev(dir: &str, what: &str, env: &Env) -> Option<String> {
 }
 /// `getHeadCommit`.
 pub fn head(dir: &str, env: &Env) -> Option<String> { rev(dir, "HEAD^{commit}", env) }
+/// `getRemoteHeadCommit`: where a branch or tag (else HEAD) is on the remote; None when a branch and a tag of that name differ.
+pub fn remote_head(url: &str, git_ref: Option<&str>, env: &Env) -> Option<String> {
+    let git_ref = git_ref.filter(|r| !r.is_empty());
+    if re!(r"(?i)^ext::").is_match(url) || safe_arg(url, "URL", url).is_err() || git_ref.is_some_and(|r| safe_arg(r, "ref", url).is_err() || r.contains(['*', '?', '[', ']'])) { return None }
+    let wants = match git_ref { Some(r) => vec![format!("refs/heads/{r}"), format!("refs/tags/{r}"), format!("refs/tags/{r}^{{}}")], None => vec!["HEAD".to_string()] };
+    let mut args = vec!["ls-remote", "--", url];
+    args.extend(wants.iter().map(String::as_str));
+    let env2 = env_for_other_repo(env).with("GIT_TERMINAL_PROMPT", "0").with("GIT_ALLOW_PROTOCOL", TOP_LEVEL).with("LC_ALL", "C");
+    let r = run("git", &args, &env2, Duration::from_millis(timeout_ms(env).min(15_000))).ok().filter(|r| r.code == 0)?;
+    let at = |name: &str| r.stdout.lines().find_map(|l| { let mut w = l.split_whitespace(); let (sha, n) = (w.next()?, w.next()?); (n == name && pat::sha(sha)).then(|| sha.to_lowercase()) });
+    let Some(r) = git_ref else { return at("HEAD") };
+    let (branch, tag) = (at(&format!("refs/heads/{r}")), at(&format!("refs/tags/{r}^{{}}")).or_else(|| at(&format!("refs/tags/{r}"))));
+    if let (Some(b), Some(t)) = (&branch, &tag) && b != t { return None }
+    branch.or(tag)
+}
+/// `isGitPathMissing`: whether the commit checked out has neither the path nor anything but a folder on the way to it.
+pub fn path_missing(dir: &str, path: &str, env: &Env) -> bool {
+    let env = env_for_other_repo(env).with("GIT_OPTIONAL_LOCKS", "0");
+    let cuts: Vec<&str> = path.match_indices('/').map(|(i, _)| &path[..i]).chain([path]).collect();
+    let mut args = vec!["-C", dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--"];
+    args.extend(cuts);
+    let Some(r) = run("git", &args, &env, Duration::from_millis(timeout_ms(&env))).ok().filter(|r| r.code == 0) else { return false };
+    !r.stdout.split('\0').any(|e| { let at = e.split_once('\t').map_or(e, |(_, p)| p); at == path || (e.starts_with("160000 ") || e.starts_with("120000 ")) && path.starts_with(&format!("{at}/")) })
+}
 /// `getGitTreeHash`: the tree of the folder that holds a repo's `SKILL.md`.
 pub fn tree_hash(dir: &str, skill_path: &str, env: &Env) -> Option<String> {
     let p = skill_path.replace('\\', "/");

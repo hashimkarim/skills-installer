@@ -2,7 +2,7 @@
 // skills CLI is tests/parity.e2e.ts.
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { BIN, type Entry, envOf, exec, github, home, ok, type Repo, snapshot, temp, treeOf } from "./lib.ts";
@@ -57,7 +57,7 @@ test("add in a project: skills-lock.json with the content hash, and no global lo
 
 test("add -l lists every skill and installs none", () => withGitHub(PACK, {}, async (gh) => {
   const h = home();
-  assert.equal(ok(await run(h, gh.base, ["add", URL_, "-l"])), "one\n  About one\ntwo\n  About two\n");
+  assert.match(ok(await run(h, gh.base, ["add", URL_, "-l"])), /Available Skills[\s\S]*one[\s\S]*About one[\s\S]*two[\s\S]*About two/);
   assert.deepEqual(readdirSync(h), [".claude"]);
 }));
 
@@ -151,7 +151,7 @@ test("a token doesn't follow a redirect to another host", async () => {
 test("a path that leaves the repo is refused, and nothing is installed", () => withGitHub(plus({ path: "../escape.md", data: Buffer.from("x") }), {}, async (gh) => {
   const h = home(), r = await run(h, gh.base, add("one"));
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /refused a path that leaves the repo/);
+  assert.match(r.stdout, /refused a path that leaves the repo/);
   assert.deepEqual(readdirSync(h), [".claude"]);
 }));
 
@@ -176,7 +176,7 @@ for (const [what, extra] of [
     await withGitHub(plus(...extra(outside)), {}, async (gh) => {
       const r = await run(home(), gh.base, ["add", URL_, "-l"]);
       assert.equal(r.status, 1);
-      assert.match(r.stderr, /refused (an entry that goes through a link|a second entry)/);
+      assert.match(r.stdout, /refused (an entry that goes through a link|a second entry)/);
       assert.deepEqual(snapshot(outside), before);
     });
   });
@@ -185,34 +185,65 @@ for (const [what, extra] of [
 test("a skill the repo doesn't hold fails with the ones it does", () => withGitHub(PACK, {}, async (gh) => {
   const h = home(), r = await run(h, gh.base, add("three"));
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /No matching skills found for: three[\s\S]*- one\n[\s\S]*- two/);
+  assert.match(r.stdout, /No matching skills found for: three[\s\S]*- one\n[\s\S]*- two/);
   assert.deepEqual(readdirSync(h), [".claude"]);
 }));
 
 test("with GitHub unreachable, add fails, says so and writes nothing", async () => {
   const h = home(), r = await run(h, "http://127.0.0.1:9", add("one"));
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /GitHub could not be reached/);
+  assert.match(r.stdout, /GitHub could not be reached/);
   assert.deepEqual(readdirSync(h), [".claude"]);
+});
+
+test("install puts back what the lock file says, at the commit it says, and refuses to when it may not change it", () => withGitHub(PACK, {}, async (gh) => {
+  const h = home(), cwd = temp("project"), at = join(cwd, "skills-lock.json");
+  ok(await run(h, gh.base, ["add", URL_, "-y"], { cwd }));
+  const was = readFileSync(at, "utf8");
+  for (const args of [["install"], ["i", "--frozen-lockfile"]]) {
+    rmSync(join(cwd, ".agents"), { recursive: true });
+    ok(await run(h, gh.base, args, { cwd }));
+    assert.deepEqual(readFileSync(join(cwd, ".agents", "skills", "one", "SKILL.md")), ONE);
+    assert.equal(readFileSync(at, "utf8"), was);
+  }
+  rmSync(join(cwd, ".agents"), { recursive: true });
+  writeFileSync(at, was.replace(fileHash(ONE), "0".repeat(64)));
+  const r = await run(h, gh.base, ["install", "--frozen-lockfile"], { cwd });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /one has changed since skills-lock\.json was written/);
+  assert.equal(existsSync(join(cwd, ".agents", "skills", "one")), false);
+}));
+
+test("sync links what packages ship, and takes away only what it put there", async () => {
+  const h = home(), cwd = temp("project"), web = "http://127.0.0.1:9";
+  const file = (p: string, text: string | Buffer) => { mkdirSync(join(cwd, p, ".."), { recursive: true }); writeFileSync(join(cwd, p), text); };
+  file("package.json", '{"dependencies":{"p":"1"}}');
+  file("node_modules/p/package.json", '{"name":"p","version":"1.2.3"}');
+  file("node_modules/p/skills/one/SKILL.md", ONE);
+  file("node_modules/p/skills/two/SKILL.md", md("two"));
+  file(".agents/skills/two/SKILL.md", md("two", "mine"));
+  assert.match(ok(await run(h, web, ["sync", "-y"], { cwd })), /Skipped two from p: .*already exists and was not installed by sync/);
+  assert.deepEqual(readFileSync(join(cwd, ".agents", "skills", "one", "SKILL.md")), ONE);
+  assert.deepEqual(lock(join(cwd, "skills-lock.json")).skills, { one: { source: "p", sourceType: "node_modules", version: "1.2.3", skillPath: "skills/one/SKILL.md", computedHash: fileHash(ONE) } });
+  rmSync(join(cwd, "node_modules"), { recursive: true });
+  ok(await run(h, web, ["sync", "-y"], { cwd }));
+  assert.deepEqual(readdirSync(join(cwd, ".agents", "skills")), ["two"]);
+  assert.deepEqual(lock(join(cwd, "skills-lock.json")).skills, {});
 });
 
 test("what isn't ported is refused by name, never ignored", async () => {
   const h = home();
-  for (const [args, says] of [
-    [["remove", "one"], /remove isn't supported yet/], [["add", "https://gitlab.com/owner/repo", "-l"], /a GitLab repo, which isn't supported/], [["add", "./here", "-l"], /a local folder, which isn't supported/],
-    [["add", "git@github.com:owner/repo.git", "-l"], /a git URL, which isn't supported/], [["add", "https://example.com", "-l"], /a website, which isn't supported/], [["add", "https://github.com/o/r/archive/main.zip", "-l"], /a direct download, which isn't supported/], [["add", URL_, "-s", "one", "-y", "--copy"], /--copy isn't supported yet/],
-    [["add", URL_, "-s", "o*", "-y"], /patterns aren't supported yet/], [["add", URL_], /interactively isn't supported yet/], [["update", "-g", "-y"], /several skills at once isn't supported yet/],
-  ] as const) {
-    const r = await run(h, "http://127.0.0.1:9", [...args]);
+  for (const args of [["find"], ["config", "list"], ["init"], ["use", "o/r"]]) {
+    const r = await run(h, "http://127.0.0.1:9", args);
     assert.equal(r.status, 1, args.join(" "));
-    assert.match(r.stderr, says);
+    assert.match(r.stderr, new RegExp(`${args[0]} isn't supported yet`));
   }
   assert.deepEqual(readdirSync(h), [".claude"]);
 });
 
-test("a project install with no agent found is refused: Eve's files aren't ported", () => withGitHub(PACK, {}, async (gh) => {
-  const cwd = temp("project"), r = await run(home([]), gh.base, ["add", URL_, "-s", "one", "-y"], { cwd });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /no agent was found here/);
-  assert.deepEqual(readdirSync(cwd), []);
+test("a project install with no agent found goes to the shared folder and the agents with a folder of their own", () => withGitHub(PACK, {}, async (gh) => {
+  const cwd = temp("project");
+  ok(await run(home([]), gh.base, ["add", URL_, "-s", "one", "-y"], { cwd }));
+  assert.ok(readdirSync(join(cwd, ".agents", "skills")).includes("one"));
+  assert.ok(readdirSync(cwd).includes("skills-lock.json"));
 }));

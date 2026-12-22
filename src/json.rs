@@ -79,6 +79,8 @@ impl Json {
     pub fn as_arr(&self) -> Option<&[Json]> { if let Json::Arr(a) = self { Some(a) } else { None } }
     pub fn as_num(&self) -> Option<f64> { if let Json::Num(n) = self { Some(*n) } else { None } }
     pub fn get(&self, key: &str) -> Option<&Json> { self.as_obj()?.get(key) }
+    /// Whether JavaScript takes it for true.
+    pub fn truthy(&self) -> bool { match self { Json::Null => false, Json::Bool(b) => *b, Json::Num(n) => *n != 0.0 && !n.is_nan(), Json::Str(s) => !s.is_empty(), _ => true } }
     /// `JSON.stringify(v, null, 2)`.
     pub fn pretty(&self) -> String { self.stringify("  ") }
     /// `JSON.stringify(v, null, indent)`: at most ten characters of indent count.
@@ -186,127 +188,144 @@ fn write(v: &Json, indent: &str, depth: usize, out: &mut String) {
 const DEEPEST: usize = 2000;
 
 /// `JSON.parse`. None for anything it would throw on.
-pub fn parse(text: &str) -> Option<Json> {
-    let mut p = Parser { b: text.as_bytes(), text, at: 0 };
-    let v = p.value(0)?;
-    p.space();
-    (p.at == p.b.len()).then_some(v)
+pub fn parse(text: &str) -> Option<Json> { read(text).ok() }
+/// `JSON.parse`, or what V8 says is wrong.
+pub fn read(text: &str) -> Result<Json, String> {
+    let mut p = Parser { b: text.as_bytes(), text, at: 0, said: None };
+    let v = p.value(0).and_then(|v| { p.space(); if p.at == p.b.len() { Some(v) } else { p.bad("Unexpected non-whitespace character after JSON") } });
+    v.ok_or_else(|| p.said.take().unwrap_or_else(|| "Maximum call stack size exceeded".into()))
 }
 
-struct Parser<'a> { b: &'a [u8], text: &'a str, at: usize }
+struct Parser<'a> { b: &'a [u8], text: &'a str, at: usize, said: Option<String> }
 
 impl Parser<'_> {
     fn space(&mut self) { while matches!(self.b.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) { self.at += 1 } }
-    fn eat(&mut self, c: u8) -> Option<()> { (self.b.get(self.at) == Some(&c)).then(|| self.at += 1) }
-    fn word(&mut self, w: &str, v: Json) -> Option<Json> { self.b[self.at..].starts_with(w.as_bytes()).then(|| { self.at += w.len(); v }) }
+    fn next_is(&mut self, c: u8) -> bool { let yes = self.b.get(self.at) == Some(&c); if yes { self.at += 1 } yes }
+    /// Fails with V8's words and the place.
+    fn bad<T>(&mut self, why: &str) -> Option<T> {
+        let before = String::from_utf8_lossy(&self.b[..self.at]).into_owned();
+        let col = before.rsplit(['\n', '\r']).next().unwrap_or("").encode_utf16().count() + 1;
+        let line = before.replace("\r\n", "\n").matches(['\n', '\r']).count() + 1;
+        self.said = Some(format!("{why} in JSON at position {} (line {line} column {col})", before.encode_utf16().count()).replace(" after JSON in JSON", " after JSON"));
+        None
+    }
+    /// Fails on whatever is here (`LookUpErrorMessageForJsonToken`).
+    fn unexpected<T>(&mut self) -> Option<T> {
+        let Some(c) = self.text[self.at..].chars().next() else { self.said = Some("Unexpected end of JSON input".into()); return None };
+        if c == '"' { return self.bad("Unexpected string") }
+        if c.is_ascii_digit() || c == '-' { return self.bad("Unexpected number") }
+        if matches!(self.text, "undefined" | "NaN" | "Infinity" | "[object Object]") { self.said = Some(format!("\"{}\" is not valid JSON", self.text)); return None }
+        let all: Vec<u16> = self.text.encode_utf16().collect();
+        let (n, pos) = (all.len(), self.text[..self.at].encode_utf16().count());
+        let cut = |from: usize, to: usize| String::from_utf16_lossy(&all[from..to]);
+        let near = if n < 21 { format!("\"{}\"", self.text) } else if pos < 10 { format!("\"{}\"...", cut(0, pos + 10)) } else if pos < n - 10 { format!("...\"{}\"...", cut(pos - 10, pos + 10)) } else { format!("...\"{}\"", cut(pos - 10, n)) };
+        self.said = Some(format!("Unexpected token '{}', {near} is not valid JSON", String::from_utf16_lossy(&all[pos..=pos])));
+        None
+    }
+    fn word(&mut self, w: &str, v: Json) -> Option<Json> {
+        for c in w.bytes() { if !self.next_is(c) { return self.unexpected() } }
+        Some(v)
+    }
 
     fn value(&mut self, depth: usize) -> Option<Json> {
         if depth > DEEPEST { return None }
         self.space();
-        match *self.b.get(self.at)? {
-            b'n' => self.word("null", Json::Null),
-            b't' => self.word("true", Json::Bool(true)),
-            b'f' => self.word("false", Json::Bool(false)),
-            b'"' => self.string().map(Json::Str),
-            b'[' => {
+        match self.b.get(self.at) {
+            Some(b'n') => self.word("null", Json::Null),
+            Some(b't') => self.word("true", Json::Bool(true)),
+            Some(b'f') => self.word("false", Json::Bool(false)),
+            Some(b'"') => self.string().map(Json::Str),
+            Some(b'[') => {
                 self.at += 1;
                 let mut out = Vec::new();
                 self.space();
-                if self.eat(b']').is_some() { return Some(Json::Arr(out)) }
+                if self.next_is(b']') { return Some(Json::Arr(out)) }
                 loop {
                     out.push(self.value(depth + 1)?);
                     self.space();
-                    if self.eat(b',').is_some() { continue }
-                    self.eat(b']')?;
-                    return Some(Json::Arr(out));
+                    if self.next_is(b',') { continue }
+                    if self.next_is(b']') { return Some(Json::Arr(out)) }
+                    return self.bad("Expected ',' or ']' after array element");
                 }
             }
-            b'{' => {
+            Some(b'{') => {
                 self.at += 1;
                 let mut out = Obj::new();
                 self.space();
-                if self.eat(b'}').is_some() { return Some(Json::Obj(out)) }
+                if self.next_is(b'}') { return Some(Json::Obj(out)) }
                 loop {
                     self.space();
+                    if self.b.get(self.at) != Some(&b'"') { return self.bad(if out.is_empty() { "Expected property name or '}'" } else { "Expected double-quoted property name" }) }
                     let key = self.string()?;
                     self.space();
-                    self.eat(b':')?;
-                    out.set(key, self.value(depth + 1)?);
+                    if !self.next_is(b':') { return self.bad("Expected ':' after property name") }
+                    let v = self.value(depth + 1)?;
+                    out.set(key, v);
                     self.space();
-                    if self.eat(b',').is_some() { continue }
-                    self.eat(b'}')?;
-                    return Some(Json::Obj(out));
+                    if self.next_is(b',') { continue }
+                    if self.next_is(b'}') { return Some(Json::Obj(out)) }
+                    return self.bad("Expected ',' or '}' after property value");
                 }
             }
-            _ => self.num(),
+            Some(b'-' | b'0'..=b'9') => self.num(),
+            _ => self.unexpected(),
         }
     }
 
-    fn digits(&mut self) -> Option<()> {
+    fn digits(&mut self, why: &str) -> Option<()> {
         let from = self.at;
         while self.b.get(self.at).is_some_and(u8::is_ascii_digit) { self.at += 1 }
-        (self.at > from).then_some(())
+        if self.at > from { Some(()) } else { self.bad(why) }
     }
 
     fn num(&mut self) -> Option<Json> {
         let from = self.at;
-        let _ = self.eat(b'-');
-        if self.eat(b'0').is_none() { self.digits()? }
-        if self.eat(b'.').is_some() { self.digits()? }
-        if matches!(self.b.get(self.at), Some(b'e' | b'E')) {
-            self.at += 1;
-            if self.eat(b'+').is_none() { let _ = self.eat(b'-'); }
-            self.digits()?;
+        self.next_is(b'-');
+        if self.next_is(b'0') { if self.b.get(self.at).is_some_and(u8::is_ascii_digit) { return self.bad("Unexpected number") } } else { self.digits("No number after minus sign")? }
+        if self.next_is(b'.') { self.digits("Unterminated fractional number")? }
+        if self.next_is(b'e') || self.next_is(b'E') {
+            if !self.next_is(b'+') { self.next_is(b'-'); }
+            self.digits("Exponent part is missing a number")?;
         }
         self.text[from..self.at].parse().ok().map(Json::Num)
     }
 
     fn hex(&mut self) -> Option<u32> {
-        let h = self.text.get(self.at..self.at + 4).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
-        self.at += 4;
-        u32::from_str_radix(h, 16).ok()
+        let mut n = 0;
+        for _ in 0..4 {
+            match self.b.get(self.at).and_then(|b| (*b as char).to_digit(16)) { Some(d) => { n = n * 16 + d; self.at += 1 } None => return self.bad("Bad Unicode escape") }
+        }
+        Some(n)
     }
 
     fn string(&mut self) -> Option<String> {
-        self.eat(b'"')?;
+        self.at += 1;
         let mut out = String::new();
         loop {
             let from = self.at;
-            while !matches!(self.b.get(self.at)?, b'"' | b'\\' | 0..=0x1f) { self.at += 1 }
+            while self.b.get(self.at).is_some_and(|b| !matches!(b, b'"' | b'\\' | 0..=0x1f)) { self.at += 1 }
             out.push_str(&self.text[from..self.at]);
-            match self.b[self.at] {
-                b'"' => { self.at += 1; return Some(out) }
-                b'\\' => {
-                    self.at += 2;
-                    match *self.b.get(self.at - 1)? {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let hi = self.hex()?;
-                            let pair = (0xd800..0xdc00).contains(&hi) && self.b[self.at..].starts_with(b"\\u");
-                            if pair {
-                                let back = self.at;
-                                self.at += 2;
-                                let lo = self.hex()?;
-                                if (0xdc00..0xe000).contains(&lo) {
-                                    out.push(char::from_u32(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00))?);
-                                    continue;
-                                }
-                                self.at = back;
-                            }
-                            // Half a character can't be held here; it reads as the replacement character.
-                            out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
-                        }
-                        _ => return None,
+            match self.b.get(self.at) {
+                None => return self.bad("Unterminated string"),
+                Some(b'"') => { self.at += 1; return Some(out) }
+                Some(b'\\') => {
+                    self.at += 1;
+                    let Some(&c) = self.b.get(self.at) else { return self.unexpected() };
+                    let plain = match c { b'"' => '"', b'\\' => '\\', b'/' => '/', b'b' => '\u{8}', b'f' => '\u{c}', b'n' => '\n', b'r' => '\r', b't' => '\t', b'u' => '\0', _ => return self.bad("Bad escaped character") };
+                    self.at += 1;
+                    if c != b'u' { out.push(plain); continue }
+                    let hi = self.hex()?;
+                    if (0xd800..0xdc00).contains(&hi) && self.b[self.at..].starts_with(b"\\u") {
+                        let back = self.at;
+                        self.at += 2;
+                        let lo = self.hex()?;
+                        if (0xdc00..0xe000).contains(&lo) { out.extend(char::from_u32(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00))); continue }
+                        self.at = back;
                     }
+                    // Half a character can't be held here; it reads as the replacement character.
+                    out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
                 }
-                _ => return None,
+                Some(_) => return self.bad("Bad control character in string literal"),
             }
         }
     }
@@ -340,6 +359,14 @@ mod tests {
             assert!(parse(bad).is_none(), "{bad:?}");
         }
         assert!(parse(&"[".repeat(1_000_000)).is_none());
+    }
+
+    /// tests/data/json-errors.json: broken texts, and what Node says of each (tests/golden.e2e.ts).
+    #[test]
+    fn says_what_is_wrong_as_v8_does() {
+        let file = parse(include_str!("../tests/data/json-errors.json")).unwrap();
+        let wrong: Vec<String> = file.as_arr().unwrap().iter().filter_map(|c| { let (ask, want) = (c.as_arr()?[0].as_str()?, c.as_arr()?[1].as_str()?); let got = read(ask).err().unwrap_or_default(); (got != want).then(|| format!("{ask:?}\n  ours   {got}\n  theirs {want}")) }).collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

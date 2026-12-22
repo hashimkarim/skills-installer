@@ -26,7 +26,7 @@ jobs:
       - run: cargo test --locked
       - run: node --test tests/offline.test.ts
       - name: The same as the real tool
-        run: node --test tests/golden.e2e.ts tests/parity.e2e.ts
+        run: node --test tests/*.e2e.ts
         env:
           SKILL_STACK_E2E: "1"
           GITHUB_TOKEN: ${{ github.token }}

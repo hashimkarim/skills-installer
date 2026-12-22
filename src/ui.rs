@@ -15,8 +15,8 @@ thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
     /// `--json`: what would go to stdout goes to stderr.
     static ASIDE: Cell<bool> = const { Cell::new(false) };
-    /// Kept rather than printed, for a caller of the library.
-    static KEPT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Kept rather than printed, for a caller of the library: whether it is for stderr, and the text.
+    static KEPT: RefCell<Option<Vec<(bool, String)>>> = const { RefCell::new(None) };
     static EXIT: Cell<i32> = const { Cell::new(0) };
 }
 static COLOR: AtomicBool = AtomicBool::new(false);
@@ -45,21 +45,43 @@ pub fn quietly<T>(f: impl FnOnce() -> T) -> T { let was = QUIET.with(|q| q.repla
 pub fn aside(on: bool) { ASIDE.with(|a| a.set(on)) }
 /// Runs `f`, keeping what it prints and whether it failed without an error.
 pub fn keep<T>(f: impl FnOnce() -> T) -> (T, String, i32) {
-    let was = KEPT.with(|k| k.replace(Some(String::new())));
+    let (r, said, code) = parts(f);
+    (r, said.into_iter().map(|(_, t)| t).collect(), code)
+}
+fn parts<T>(f: impl FnOnce() -> T) -> (T, Vec<(bool, String)>, i32) {
+    let was = KEPT.with(|k| k.replace(Some(Vec::new())));
     let code = EXIT.with(|e| e.replace(0));
     let r = f();
     let said = KEPT.with(|k| k.replace(was)).unwrap_or_default();
     (r, said, EXIT.with(|e| e.replace(code)))
 }
+/// `Promise.all(list.map(…))`, a few at a time. What each prints comes out in the list's order.
+pub fn each<T: Sync, U: Send>(list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    if let [one] = list { return vec![ask(one)] }
+    let (quiet, aside) = (quiet(), ASIDE.with(Cell::get));
+    let mut out = Vec::with_capacity(list.len());
+    for part in list.chunks(16) {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = part.iter().map(|x| s.spawn(|| { QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); parts(|| ask(x)) })).collect();
+            for j in jobs {
+                let (r, said, code) = j.join().expect("no panic");
+                for (to_err, t) in said { if to_err { err(&t) } else { self::out(&t) } }
+                if code != 0 { fail() }
+                out.push(r);
+            }
+        });
+    }
+    out
+}
 
-fn kept(s: &str) -> bool { KEPT.with(|k| k.borrow_mut().as_mut().map(|b| b.push_str(s)).is_some()) }
+fn kept(to_err: bool, s: &str) -> bool { KEPT.with(|k| k.borrow_mut().as_mut().map(|b| b.push((to_err, s.into()))).is_some()) }
 /// Writes to stdout as it is.
 pub fn out(s: &str) {
-    if kept(s) { return }
+    if kept(false, s) { return }
     let _pen = PEN.lock();
     if ASIDE.with(Cell::get) { let _ = std::io::stderr().write_all(s.as_bytes()); } else { let mut o = std::io::stdout().lock(); let _ = o.write_all(s.as_bytes()); let _ = o.flush(); }
 }
-pub fn err(s: &str) { if !kept(s) { let _pen = PEN.lock(); let _ = std::io::stderr().write_all(s.as_bytes()); } }
+pub fn err(s: &str) { if !kept(true, s) { let _pen = PEN.lock(); let _ = std::io::stderr().write_all(s.as_bytes()); } }
 /// `console.log`.
 pub fn line(s: &str) { out(&format!("{s}\n")) }
 /// `console.log`, unless quiet (`logInfo`).
@@ -177,6 +199,8 @@ impl Spinner {
     }
     pub fn stop(&mut self, m: impl AsRef<str>) { if self.halt() { out(&format!("{}  {}\n", st::green("◇"), m.as_ref())) } }
     pub fn clear(&mut self) { self.halt(); }
+    /// The command ends while it runs.
+    pub fn canceled(&mut self) { if self.halt() { out(&format!("{}  Canceled\n", st::red("■"))) } }
 }
 impl Drop for Spinner { fn drop(&mut self) { self.halt(); } }
 
@@ -193,7 +217,7 @@ pub fn size() -> Option<(usize, usize)> {
 }
 pub fn columns() -> usize { size().map_or(80, |s| s.0) }
 
-fn wide(c: char) -> bool {
+pub fn wide(c: char) -> bool {
     let n = c as u32;
     matches!(n, 0x1100..=0x115f | 0x231a..=0x231b | 0x2329..=0x232a | 0x23e9..=0x23ec | 0x23f0 | 0x23f3 | 0x25fd..=0x25fe | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267f | 0x2693 | 0x26a1 | 0x26aa..=0x26ab | 0x26bd..=0x26be | 0x26c4..=0x26c5 | 0x26ce | 0x26d4 | 0x26ea | 0x26f2..=0x26f3 | 0x26f5 | 0x26fa | 0x26fd | 0x2705 | 0x270a..=0x270b | 0x2728 | 0x274c | 0x274e | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27b0 | 0x27bf | 0x2b1b..=0x2b1c | 0x2b50 | 0x2b55 | 0x2e80..=0xa4cf | 0xa960..=0xa97c | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe10..=0xfe19 | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6 | 0x1f000..=0x1faff | 0x20000..=0x3fffd) && n != 0x303f
 }

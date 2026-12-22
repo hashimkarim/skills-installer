@@ -6,6 +6,15 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+# The two names the npm package installs.
+[[bin]]
+name = "skills"
+path = "src/main.rs"
+
+[[bin]]
+name = "add-skill"
+path = "src/add_skill.rs"
+
 [dependencies]
 flate2 = "1"
 getrandom = "0.3"

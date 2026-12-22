@@ -133,7 +133,7 @@ fn posix(p: &[char]) -> Option<(fn(char) -> bool, usize)> {
 }
 
 /// Brace expansion: `{a,b}` and `{1..3}`; anything else in braces is itself.
-fn braces(p: &str) -> Vec<String> {
+pub fn braces(p: &str) -> Vec<String> {
     let c: Vec<char> = p.chars().collect();
     let text = |s: &[char]| s.iter().collect::<String>();
     for start in (0..c.len()).filter(|i| c[*i] == '{' && (*i == 0 || c[*i - 1] != '$')) {

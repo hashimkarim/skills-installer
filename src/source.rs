@@ -13,30 +13,30 @@ use crate::parse::{Kind, Source};
 use crate::run::Env;
 use crate::{bail, join};
 
-/// `fetchRepoInfo`'s `full_name`: the repo as GitHub names it now, in GitHub's casing.
-pub fn full_name(f: &Fetcher, repo: &str) -> Option<String> {
-    f.api(&[fetch::repo_url(repo)], |j, _| Some(j.get("full_name").and_then(Json::as_str).filter(|n| crate::pat::api_repo(n)).map(String::from)))?
+/// GitHub's list of what a repo holds, and the ref that answered.
+#[derive(Clone, Debug)]
+pub struct Tree { pub json: Json, pub branch: String }
+impl Tree { pub fn sha(&self) -> &str { self.json.get("sha").and_then(Json::as_str).unwrap_or("") } }
+
+/// `fetchRepoTree`: the tree at `git_ref`, else at `HEAD`, `main`, `master`.
+pub fn tree(f: &Fetcher, host: &str, repo: &str, git_ref: Option<&str>) -> Option<Tree> {
+    let refs: Vec<&str> = git_ref.filter(|r| !r.is_empty()).map_or_else(|| vec!["HEAD", "main", "master"], |r| vec![r]);
+    let ends: Vec<String> = refs.iter().map(|r| fetch::tree_end(repo, r)).collect();
+    f.api(host, repo, &ends, |j, i| (j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()).then(|| Tree { json: j.clone(), branch: refs[i].into() })).ok()
 }
 
-/// `fetchRepoTree`: the tree at `git_ref`, else at `HEAD`, `main`, `master`. With the ref that answered.
-pub fn tree(f: &Fetcher, repo: &str, git_ref: Option<&str>) -> Option<(Json, String)> {
-    let refs: Vec<&str> = git_ref.map_or_else(|| vec!["HEAD", "main", "master"], |r| vec![r]);
-    let urls: Vec<String> = refs.iter().map(|r| fetch::tree_url(repo, r)).collect();
-    f.api(&urls, |j, i| (j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()).then(|| (j.clone(), refs[i].to_string())))
-}
-
-fn newest(f: &Fetcher, repo: &str, branch: Option<&str>) -> Option<(String, Option<String>)> {
-    f.api(&[fetch::commits_url(repo, branch)], |j, _| {
+/// The newest commit on a branch, and its tree.
+fn newest(f: &Fetcher, host: &str, repo: &str, branch: Option<&str>) -> Option<(String, Option<String>)> {
+    f.api(host, repo, &[fetch::commits_end(repo, branch)], |j, _| {
         let latest = j.as_arr()?.first()?;
-        let sha = latest.get("sha")?.as_str()?.to_lowercase();
+        let sha = latest.get("sha")?.as_str()?;
         let tree = latest.get("commit").and_then(|c| c.get("tree")).and_then(|t| t.get("sha")).and_then(Json::as_str).map(String::from);
-        crate::pat::commit(&sha).then_some((sha, tree))
-    })
+        crate::pat::sha(sha).then(|| (sha.to_string(), tree))
+    }).ok()
 }
 /// `fetchTreeCommit`: the newest commit on the branch the tree came from, if it is that tree's.
-pub fn commit_of(f: &Fetcher, repo: &str, tree: &Json, branch: &str) -> Option<String> {
-    let tree_sha = tree.get("sha")?.as_str()?;
-    newest(f, repo, (branch != "HEAD").then_some(branch)).filter(|(sha, t)| sha == tree_sha || t.as_deref() == Some(tree_sha)).map(|(sha, _)| sha)
+pub fn commit_of(f: &Fetcher, host: &str, repo: &str, tree: &Tree) -> Option<String> {
+    newest(f, host, repo, (tree.branch != "HEAD").then_some(&tree.branch)).filter(|(sha, t)| sha == tree.sha() || t.as_deref() == Some(tree.sha())).map(|(sha, _)| sha.to_lowercase())
 }
 
 /// A source's files in a temp folder, and the commit they are at.
@@ -51,7 +51,7 @@ pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R
     let Some(repo) = s.owner_repo().filter(|r| crate::pat::repo(r)) else { bail!("Failed to clone {}: it names no GitHub repo", s.url) };
     let commit = match git_ref {
         Some(r) if crate::pat::sha(r) => r.to_lowercase(),
-        r => match newest(f, &repo, r) { Some((sha, _)) => sha, None => bail!("Failed to clone {}: GitHub gave no commit for {}. Installing git may help", s.url, r.unwrap_or("its default branch")) },
+        r => match newest(f, "github.com", &repo, r) { Some((sha, _)) => sha.to_lowercase(), None => bail!("Failed to clone {}: GitHub gave no commit for {}. Installing git may help", s.url, r.unwrap_or("its default branch")) },
     };
     let (scratch, root) = download(f, &repo, &commit)?;
     Ok(Checkout { scratch, root, commit: Some(commit) })
@@ -61,10 +61,11 @@ pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R
 pub struct Scratch(pub String);
 impl Scratch {
     /// A new, empty `skills-…` folder under the system's temp folder.
-    pub fn new() -> R<Self> {
+    pub fn new() -> R<Self> { Self::named("skills-") }
+    pub fn named(prefix: &str) -> R<Self> {
         let mut tag = [0u8; 6];
         getrandom::fill(&mut tag).map_err(|e| crate::fs::Error::from(format!("no random name for a temp folder: {e}")))?;
-        let dir = join!(std::env::temp_dir().to_string_lossy(), format!("skills-{}", tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        let dir = join!(std::env::temp_dir().to_string_lossy(), format!("{prefix}{}", tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         new_private_dir(&dir)?;
         Ok(Scratch(crate::fs::real(&dir).unwrap_or(dir)))
     }

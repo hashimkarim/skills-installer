@@ -129,7 +129,15 @@ fn fast(body: &str) -> Option<Obj> {
 /// `split(/\r?\n/)`.
 fn split_lines(s: &str) -> Vec<&str> { s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect() }
 
-fn full(body: &str) -> Result<Obj, String> {
+fn full(body: &str) -> Result<Obj, String> { document(body).map_err(|e| e.why).map(|v| if let Json::Obj(o) = v { o } else { Obj::new() }) }
+
+/// What isn't YAML in a text, and where.
+#[derive(Debug, PartialEq)]
+pub struct Wrong { pub why: String, pub line: usize, pub col: usize }
+impl Wrong { pub fn at(&self) -> String { format!(":{}:{}", self.line, self.col) } }
+
+/// The first document in a YAML text.
+pub fn document(text: &str) -> Result<Json, Wrong> {
     use yaml_rust2::{Yaml, YamlLoader};
     fn conv(y: &Yaml) -> Json {
         match y {
@@ -145,8 +153,8 @@ fn full(body: &str) -> Result<Obj, String> {
     fn key_text(k: &Yaml) -> Option<String> {
         match k { Yaml::String(s) => Some(s.clone()), Yaml::Integer(n) => Some(n.to_string()), Yaml::Boolean(b) => Some(b.to_string()), Yaml::Real(r) => Some(r.clone()), _ => None }
     }
-    let docs = YamlLoader::load_from_str(body).map_err(|e| e.to_string())?;
-    Ok(match docs.first().map(conv) { Some(Json::Obj(o)) => o, _ => Obj::new() })
+    let docs = YamlLoader::load_from_str(text).map_err(|e| Wrong { why: e.info().into(), line: e.marker().line(), col: e.marker().col() + 1 })?;
+    Ok(docs.first().map_or(Json::Null, conv))
 }
 
 #[cfg(test)]

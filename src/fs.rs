@@ -63,13 +63,14 @@ pub fn named(e: &io::Error) -> (&'static str, &'static str) {
     }
 }
 
-fn err(e: &io::Error, call: &str, p: &str) -> Error {
+/// The system's error as Node words it.
+pub fn said(e: &io::Error, call: &str, p: &str) -> Error {
     let (code, words) = named(e);
     let at = if p.is_empty() { String::new() } else { format!(" '{p}'") };
     Error::new(code, format!("{code}: {words}, {call}{at}"))
 }
 trait Says<T> { fn says(self, call: &str, p: &str) -> R<T>; }
-impl<T> Says<T> for io::Result<T> { fn says(self, call: &str, p: &str) -> R<T> { self.map_err(|e| err(&e, call, p)) } }
+impl<T> Says<T> for io::Result<T> { fn says(self, call: &str, p: &str) -> R<T> { self.map_err(|e| said(&e, call, p)) } }
 
 pub fn text_of(bytes: Vec<u8>) -> String { String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()) }
 
@@ -80,7 +81,10 @@ pub fn real(p: &str) -> Option<String> {
     Some(match r.strip_prefix(r"\\?\UNC\") { Some(share) => format!(r"\\{share}"), None => r.strip_prefix(r"\\?\").map_or(r.clone(), String::from) })
 }
 
+pub fn exists(p: &str) -> bool { fs::metadata(p).is_ok() }
 pub fn mkdirs(p: &str) -> R<()> { fs::create_dir_all(p).says("mkdir", p) }
+
+pub fn read_text(p: &str) -> R<String> { fs::metadata(p).and_then(|m| if m.is_dir() { Err(io::ErrorKind::IsADirectory.into()) } else { fs::read(p) }).map(text_of).map_err(|e| { let mut x = said(&e, "open", p); if x.is("EISDIR") { x.msg = "EISDIR: illegal operation on a directory, read".into() } x }) }
 
 pub fn write(p: &str, text: &str) -> R<()> { fs::write(p, text).says("open", p) }
 #[cfg(unix)]
@@ -92,4 +96,53 @@ pub fn chmod(p: &str, mode: u32) -> R<()> { fs::set_permissions(p, std::os::unix
 #[cfg(not(unix))]
 pub fn chmod(_: &str, _: u32) -> R<()> { Ok(()) }
 
+/// `writeFileAtomic`: written beside the file (or what it links to) and renamed over it. `mode`: for a new file.
+pub fn write_atomic(p: &str, text: &str, mode: Option<u32>) -> R<()> {
+    match fs::metadata(p) {
+        Ok(_) if !writable(p) => return Err(Error::new("EACCES", format!("EACCES: permission denied, access '{p}'"))),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(said(&e, "access", p)),
+        _ => {}
+    }
+    let target = real(p).unwrap_or_else(|| p.into());
+    let mut tag = [0u8; 6];
+    let _ = getrandom::fill(&mut tag);
+    let tmp = format!("{target}.{}.{}.tmp", std::process::id(), tag.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let put = || -> R<()> {
+        write(&tmp, text)?;
+        if let Some(m) = mode { chmod(&tmp, m)? }
+        let mut tries = 1;
+        loop {
+            match fs::rename(&tmp, &target) {
+                Ok(()) => return Ok(()),
+                Err(e) if WIN && tries < 5 && matches!(named(&e).0, "EPERM" | "EBUSY") => { std::thread::sleep(std::time::Duration::from_millis(tries * 15)); tries += 1 }
+                Err(e) => { let x = said(&e, "rename", &tmp); return Err(Error::new(x.code, format!("{} -> '{target}'", x.msg))) }
+            }
+        }
+    };
+    put().inspect_err(|_| { let _ = fs::remove_file(&tmp); })
+}
+#[cfg(unix)]
+fn writable(p: &str) -> bool { std::ffi::CString::new(p).is_ok_and(|c| /* SAFETY: a nul-ended path the call only reads. */ unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0) }
+#[cfg(not(unix))]
+fn writable(p: &str) -> bool { fs::metadata(p).is_ok_and(|m| !m.permissions().readonly()) }
+
+/// `access(path, W_OK)`.
+pub fn can_write(p: &str) -> R<()> { fs::metadata(p).map_err(|e| said(&e, "access", p))?; if writable(p) { Ok(()) } else { Err(Error::new("EACCES", format!("EACCES: permission denied, access '{p}'"))) } }
+
 pub fn mkdirs_for(p: &str) -> R<()> { mkdirs(&dirname(p)) }
+
+/// `cp(from, to, { recursive: true })`: links kept as they are.
+pub fn copy_all(from: &str, to: &str) -> R<()> {
+    let m = fs::symlink_metadata(from).says("lstat", from)?;
+    if m.is_symlink() {
+        let target = fs::read_link(from).says("readlink", from)?;
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(&target, to).says("symlink", to);
+        #[cfg(not(unix))]
+        return if fs::metadata(from).is_ok_and(|m| m.is_dir()) { std::os::windows::fs::symlink_dir(&target, to) } else { std::os::windows::fs::symlink_file(&target, to) }.says("symlink", to);
+    }
+    if !m.is_dir() { return fs::copy(from, to).says("copyfile", from).map(|_| ()) }
+    mkdirs(to)?;
+    for e in crate::discover::entries(from).unwrap_or_default() { copy_all(&crate::join!(from, e.name), &crate::join!(to, e.name))? }
+    Ok(())
+}

@@ -3,7 +3,6 @@
 //! counted in UTF-16 units, as JavaScript counts them.
 
 use crate::json::{number, Json};
-use crate::re;
 
 const WIDTH: usize = 80;
 const MIN_CONTENT: usize = 20;

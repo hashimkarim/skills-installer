@@ -1,25 +1,73 @@
 //! The skills CLI's two lock files and its hashes, as skills@1.11.0 writes
 //! them: keys sorted at every level, two-space JSON with a final newline,
-//! written to a temporary file and renamed.
+//! written to a temporary file and renamed, one process at a time.
 
 use std::fs;
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
-use crate::fs::{real, R};
+use crate::cx::Cx;
+use crate::fs::{read_text, real, Error, R};
 use crate::json::{Json, Obj};
-use crate::run::Env;
-use crate::{bail, join, obj};
-
-use crate::place::allowed_link;
+use crate::path::{is_absolute, relative, resolve, SEP};
+use crate::place::{allowed_link, folder_name};
+use crate::{coded, join, obj};
 
 /// `getSkillLockPath`.
-pub fn global_path(home: &str, env: &Env) -> String {
-    env.some("XDG_STATE_HOME").map_or_else(|| join!(home, ".agents", ".skill-lock.json"), |x| join!(x, "skills", ".skill-lock.json"))
-}
+pub fn global_path(cx: &Cx) -> String { cx.env.some("XDG_STATE_HOME").map_or_else(|| join!(cx.home, ".agents", ".skill-lock.json"), |x| join!(x, "skills", ".skill-lock.json")) }
 pub fn project_path(cwd: &str) -> String { join!(cwd, "skills-lock.json") }
 
-fn sorted(v: &Json) -> Json {
+#[derive(Clone, Copy, PartialEq)]
+enum Which { Global, Local }
+impl Which {
+    fn invalid(self, path: &str, why: &str) -> Error {
+        let m = format!("Invalid {path}: {why}. Fix or delete the file, then retry.");
+        Error::new(if self == Which::Global { "SKILLS_INVALID_GLOBAL_LOCK" } else { "SKILLS_INVALID_LOCAL_LOCK" }, m)
+    }
+    fn busy(self, path: &str) -> Error {
+        let (code, what) = if self == Which::Global { ("SKILLS_GLOBAL_LOCK_BUSY", "the global skill lock") } else { ("SKILLS_LOCAL_LOCK_BUSY", "skills-lock.json") };
+        Error::new(code, format!("Timed out waiting for {path}: another skills process is updating {what}. If none is running, delete the file, then retry."))
+    }
+}
+
+fn random(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    let _ = getrandom::fill(&mut b);
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Removes the mutex when the work is done, whichever way it ends.
+struct Held(String);
+impl Drop for Held { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
+/// `withFileLock`: `<path>.lock` held while `f` runs. One left behind for five seconds is taken over.
+fn alone<T>(path: &str, which: Which, f: impl FnOnce() -> R<T>) -> R<T> {
+    let mutex = format!("{}.lock", resolve(&[path]));
+    let start = Instant::now();
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&mutex) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) => {}
+            Err(e) => return Err(crate::fs::said(&e, "open", &mutex)),
+        }
+        let made = |p: &str| fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let Some(t) = made(&mutex) && SystemTime::now().duration_since(t).is_ok_and(|d| d > Duration::from_secs(5)) {
+            let claimed = format!("{mutex}.{}.{}.stale", std::process::id(), random(6));
+            if fs::rename(&mutex, &claimed).is_ok() {
+                // Someone else's fresh one, moved by mistake, is put back.
+                if made(&claimed).is_some_and(|m| m != t) { let _ = fs::hard_link(&claimed, &mutex); }
+                let _ = fs::remove_file(&claimed);
+            }
+            continue;
+        }
+        if start.elapsed() > Duration::from_secs(10) { return Err(which.busy(&mutex)) }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let _held = Held(mutex);
+    f()
+}
+
+pub fn sorted(v: &Json) -> Json {
     match v {
         Json::Obj(o) => {
             let mut keys: Vec<&String> = o.keys().collect();
@@ -31,69 +79,189 @@ fn sorted(v: &Json) -> Json {
     }
 }
 /// `writeLockFile`: sorted, and atomic.
-fn write(path: &str, lock: &Json) -> R<()> {
-    let target = real(path).unwrap_or_else(|| path.to_string());
-    let mut suffix = [0u8; 6];
-    let _ = getrandom::fill(&mut suffix);
-    let tmp = format!("{target}.{}.{}.tmp", std::process::id(), suffix.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    crate::fs::write(&tmp, &format!("{}\n", sorted(lock).pretty()))?;
-    if let Err(e) = fs::rename(&tmp, &target) { let _ = fs::remove_file(&tmp); bail!("could not write {path}: {e}") }
-    Ok(())
-}
+fn write(path: &str, lock: &Json) -> R<()> { crate::fs::write_atomic(path, &format!("{}\n", sorted(lock).pretty()), None) }
+
 /// `readLockFile`: missing gives `empty`; anything without a numeric version and a skills object is refused.
-fn read(path: &str, empty: Json, kind: &str) -> R<Json> {
-    let text = match fs::read(path) { Ok(b) => crate::fs::text_of(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty), Err(e) => bail!("could not read {path}: {e}") };
-    let Some(j) = crate::json::parse(&text) else { bail!("Invalid {kind} lock file at {path}: not valid JSON") };
-    if !j.get("version").is_some_and(|v| v.as_num().is_some()) || !j.get("skills").is_some_and(|s| s.as_obj().is_some()) {
-        bail!("Invalid {kind} lock file at {path}: expected an object with \"version\" and \"skills\"")
-    }
-    Ok(j)
+fn read(path: &str, empty: Obj, which: Which) -> R<Json> {
+    let text = match read_text(path) { Ok(t) => t, Err(e) if e.is("ENOENT") => return Ok(empty.into()), Err(e) => return Err(e) };
+    let j = crate::json::read(&text).map_err(|e| which.invalid(path, &e))?;
+    let shaped = j.get("version").is_some_and(|v| v.as_num().is_some()) && j.get("skills").is_some_and(|s| matches!(s, Json::Obj(_) | Json::Arr(_)));
+    if !shaped { return Err(which.invalid(path, "expected an object with \"version\" and \"skills\"")) }
+    Ok(if matches!(j.get("skills"), Some(Json::Arr(_))) { Json::Obj(j.as_obj().cloned().unwrap_or_default().with("skills", Obj::new())) } else { j })
 }
+/// A lock's entries.
+pub fn skills(lock: &Json) -> &Obj { static NONE: std::sync::LazyLock<Obj> = std::sync::LazyLock::new(Obj::new); lock.get("skills").and_then(Json::as_obj).unwrap_or(&NONE) }
+fn skills_mut(lock: &mut Json) -> &mut Obj { lock.as_obj_mut().and_then(|o| o.get_mut("skills")).and_then(Json::as_obj_mut).expect("checked by read") }
+fn version(lock: &Json) -> f64 { lock.get("version").and_then(Json::as_num).unwrap_or(0.0) }
 
 /// `readSkillLock`, migrating versions before 3 as the tool does.
-pub fn read_global(home: &str, env: &Env) -> R<Json> {
-    let mut lock = read(&global_path(home, env), Json::Obj(obj! { "version" => 3, "skills" => Obj::new(), "dismissed" => Obj::new() }), "global")?;
-    if lock.get("version").and_then(Json::as_num).is_some_and(|v| v >= 3.0) { return Ok(lock) }
-    let o = lock.as_obj_mut().expect("checked");
-    if let Some(Json::Obj(skills)) = o.get_mut("skills") {
-        let names: Vec<String> = skills.keys().cloned().collect();
-        for n in names {
-            if let Some(Json::Obj(e)) = skills.get_mut(&n) {
-                if !matches!(e.get("skillFolderHash"), Some(Json::Str(_))) { e.set("skillFolderHash", "") }
-                e.remove("contentHash");
-            }
+pub fn read_global(cx: &Cx) -> R<Json> {
+    let mut lock = read(&global_path(cx), obj! { "version" => 3, "skills" => Obj::new(), "dismissed" => Obj::new() }, Which::Global)?;
+    if version(&lock) >= 3.0 { return Ok(lock) }
+    let all = skills_mut(&mut lock);
+    for n in all.keys().cloned().collect::<Vec<_>>() {
+        if let Some(Json::Obj(e)) = all.get_mut(&n) {
+            if e.str("skillFolderHash").is_none() { e.set("skillFolderHash", "") }
+            e.remove("contentHash");
         }
     }
-    o.set("version", 3);
+    if let Some(o) = lock.as_obj_mut() { o.set("version", 3) }
     Ok(lock)
 }
-
-/// `addSkillsToLock`: each entry gets `installedAt` (kept from before) and `updatedAt`.
-pub fn add_global(home: &str, env: &Env, entries: Vec<(String, Obj)>) -> R<()> {
-    if entries.is_empty() { return Ok(()) }
-    let path = global_path(home, env);
+/// `updateSkillLock`.
+fn update_global<T>(cx: &Cx, change: impl FnOnce(&mut Json) -> T) -> R<T> {
+    let path = global_path(cx);
     crate::fs::mkdirs_for(&path)?;
-    let mut lock = read_global(home, env)?;
-    let now = crate::js::iso(crate::js::now_ms());
-    let skills = lock.as_obj_mut().and_then(|o| o.get_mut("skills")).and_then(Json::as_obj_mut).expect("checked");
-    for (name, entry) in entries {
-        let installed = skills.get(&name).and_then(|e| e.get("installedAt")).cloned().unwrap_or_else(|| now.clone().into());
-        skills.set(name, entry.with("installedAt", installed).with("updatedAt", now.as_str()));
-    }
-    write(&path, &lock)
+    alone(&path, Which::Global, || { let mut lock = read_global(cx)?; let r = change(&mut lock); write(&path, &lock)?; Ok(r) })
 }
+/// `addSkillsToLock`: each entry gets `installedAt` (kept from before) and `updatedAt`.
+pub fn add_global(cx: &Cx, entries: Vec<(String, Obj)>) -> R<()> {
+    if entries.is_empty() { return Ok(()) }
+    update_global(cx, |lock| {
+        let now = crate::js::iso(crate::js::now_ms());
+        let all = skills_mut(lock);
+        for (name, entry) in entries {
+            let installed = all.get(&name).and_then(|e| e.get("installedAt")).filter(|v| **v != Json::Null).cloned().unwrap_or_else(|| now.clone().into());
+            all.set(name, entry.with("installedAt", installed).with("updatedAt", now.as_str()));
+        }
+    })
+}
+/// `removeSkillFromLock`.
+pub fn remove_global(cx: &Cx, name: &str) -> R<bool> { update_global(cx, |lock| skills_mut(lock).remove(name).is_some()) }
 
-/// `addSkillsToLocalLock`: entries replace same-name ones; only version and skills are written.
-pub fn add_project(cwd: &str, entries: Vec<(String, Obj)>) -> R<()> {
+/// `updatePreferences`: a broken lock is a warning here.
+fn prefer(cx: &Cx, change: impl FnOnce(&mut Obj)) -> R<()> {
+    match update_global(cx, |lock| if let Some(o) = lock.as_obj_mut() { change(o) }) { Err(e) if e.is("SKILLS_INVALID_GLOBAL_LOCK") => { crate::ui::warn(&e); Ok(()) } r => r }
+}
+/// `getLastSelectedAgents`.
+pub fn last_agents(cx: &Cx) -> R<Option<Vec<String>>> { Ok(read_global(cx)?.get("lastSelectedAgents").and_then(Json::as_arr).map(|l| l.iter().filter_map(Json::as_str).map(String::from).collect())) }
+pub fn save_agents(cx: &Cx, agents: &[String]) -> R<()> { prefer(cx, |o| o.set("lastSelectedAgents", agents)) }
+pub fn dismissed(cx: &Cx, prompt: &str) -> R<bool> { Ok(read_global(cx)?.get("dismissed").and_then(|d| d.get(prompt)) == Some(&Json::Bool(true))) }
+pub fn dismiss(cx: &Cx, prompt: &str) -> R<()> { prefer(cx, |o| { let d = o.get("dismissed").and_then(Json::as_obj).cloned().unwrap_or_default().with(prompt, true); o.set("dismissed", d) }) }
+
+/// `getInstalledSkillDir`.
+pub fn installed_dir(name: &str, cwd: &str) -> String { join!(cwd, ".agents", "skills", folder_name(name)) }
+fn raw_local(path: &str) -> R<Json> { read(path, obj! { "version" => 2, "skills" => Obj::new() }, Which::Local) }
+/// `readLocalLock`: local folders as full paths, and version 1's hashes brought up to date where the files still match them.
+pub fn read_local(cwd: &str) -> R<Json> {
+    let path = project_path(cwd);
+    let mut lock = raw_local(&path)?;
+    let v = version(&lock);
+    if v != 2.0 && v != 1.0 { return Err(Which::Local.invalid(&path, &format!("unsupported lock version {} (expected 2)", crate::json::number(v)))) }
+    let all = skills_mut(&mut lock);
+    for n in all.keys().cloned().collect::<Vec<_>>() {
+        let Some(Json::Obj(e)) = all.get_mut(&n) else { continue };
+        if e.str("sourceType") == Some("local") && let Some(s) = e.str("source").filter(|s| !is_absolute(s)) { let s = resolve(&[cwd, s]); e.set("source", s) }
+        if v != 1.0 { continue }
+        let dir = installed_dir(&n, cwd);
+        let same = e.str("computedHash").is_some_and(|h| !h.is_empty() && has_skill_md(&dir) && legacy_hash(&dir).as_deref() == Some(h));
+        e.set("computedHash", if same { folder_hash(&dir, None).unwrap_or_default() } else { String::new() });
+    }
+    if let Some(o) = lock.as_obj_mut() { o.set("version", 2) }
+    Ok(lock)
+}
+/// The same, version 1 written back as version 2 (`persistMigration`).
+pub fn read_local_and_migrate(cwd: &str) -> R<Json> {
+    let path = project_path(cwd);
+    let old = raw_local(&path).is_ok_and(|l| version(&l) == 1.0);
+    let lock = read_local(cwd)?;
+    if old { write_local(&lock, cwd, &path)? }
+    Ok(lock)
+}
+/// `hasSkillMdEntry`.
+fn has_skill_md(dir: &str) -> bool { fs::metadata(join!(dir, "SKILL.md")).is_ok() || crate::discover::entries(dir).unwrap_or_default().iter().find(|e| e.name.to_lowercase() == "skill.md").is_some_and(|e| fs::metadata(join!(dir, e.name)).is_ok()) }
+/// `computeLegacySkillFolderHash`: version 1's.
+fn legacy_hash(dir: &str) -> Option<String> {
+    fn walk(top: &str, dir: &str, out: &mut Vec<(String, Vec<u8>)>) -> Option<()> {
+        for e in crate::discover::entries(dir)? {
+            let full = join!(dir, e.name);
+            if e.is_dir { if !matches!(e.name.as_str(), ".git" | "node_modules") { walk(top, &full, out)? } } else if e.is_file { out.push((relative(top, &full).replace('\\', "/"), fs::read(&full).ok()?)) }
+        }
+        Some(())
+    }
+    let mut all = Vec::new();
+    walk(dir, dir, &mut all)?;
+    all.sort_by(|a, b| crate::js::locale_order(&a.0, &b.0));
+    let mut h = Sha256::new();
+    for (path, bytes) in all { h.update(path); h.update(bytes) }
+    Some(hex(h))
+}
+fn hex(h: Sha256) -> String { h.finalize().iter().map(|b| format!("{b:02x}")).collect() }
+
+/// `getLockedSkillState`: what is on disk, next to what the lock says.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum State { Missing, Modified, Tracked }
+pub fn state(entry: &Json, dir: &str) -> State {
+    if !has_skill_md(dir) { return State::Missing }
+    let Some(want) = entry.get("computedHash").and_then(Json::as_str).filter(|h| !h.is_empty()) else { return State::Modified };
+    if folder_hash(dir, None).is_ok_and(|h| h == want) { State::Tracked } else { State::Modified }
+}
+/// `getPortableLocalSource`: a folder's path from the lock file, with `/`.
+fn portable(source: &str, dir: &str) -> String {
+    let full = resolve(&[dir, source]);
+    let rel = relative(dir, &full);
+    if is_absolute(&rel) { return full.replace(SEP, "/") }
+    let rel = rel.replace(SEP, "/");
+    if rel.is_empty() { ".".into() } else if rel == ".." || rel.starts_with("../") { rel } else { format!("./{rel}") }
+}
+fn write_local(lock: &Json, cwd: &str, path: &str) -> R<()> {
+    let all: Obj = skills(lock).iter().map(|(k, e)| (k.clone(), match e.as_obj() { Some(o) if o.str("sourceType") == Some("local") => o.clone().with("source", portable(o.str("source").unwrap_or(""), cwd)).into(), _ => e.clone() })).collect();
+    write(path, &Json::Obj(obj! { "version" => 2, "skills" => all }))
+}
+/// `addSkillsToLocalLock`: entries replace same-name ones.
+pub fn add_local(cwd: &str, entries: Vec<(String, Obj)>) -> R<()> {
     if entries.is_empty() { return Ok(()) }
     let path = project_path(cwd);
-    let lock = read(&path, Json::Obj(obj! { "version" => 2, "skills" => Obj::new() }), "local")?;
-    let version = lock.get("version").and_then(Json::as_num).unwrap_or(2.0);
-    if version != 2.0 { bail!("{path} has lock version {version}; the built-in installer writes version 2 only. Run `npx skills` once to migrate it.") }
-    let mut skills = lock.get("skills").and_then(Json::as_obj).cloned().unwrap_or_default();
-    for (name, entry) in entries { skills.set(name, entry) }
-    write(&path, &Json::Obj(obj! { "version" => 2, "skills" => skills }))
+    alone(&path, Which::Local, || { let mut lock = read_local(cwd)?; let all = skills_mut(&mut lock); for (n, e) in entries { all.set(n, e) } write_local(&lock, cwd, &path) })
 }
+/// `removeSkillFromLocalLock`.
+pub fn remove_local(cwd: &str, name: &str) -> R<bool> {
+    let path = project_path(cwd);
+    alone(&path, Which::Local, || { let mut lock = read_local(cwd)?; if skills_mut(&mut lock).remove(name).is_none() { return Ok(false) } write_local(&lock, cwd, &path)?; Ok(true) })
+}
+/// `readLocalLockForPinning`: the file as it is, version 2 only.
+pub fn read_local_to_pin(cwd: &str) -> R<Json> {
+    let path = project_path(cwd);
+    let lock = raw_local(&path)?;
+    if version(&lock) != 2.0 { return Err(Which::Local.invalid(&path, &format!("expected version 2 to record commits, found version {}", crate::json::number(version(&lock))))) }
+    Ok(lock)
+}
+/// `pinLocalSkillCommits`: commits recorded for the entries that are still as they were read. How many.
+pub fn pin_local(cwd: &str, pins: &[(String, Json, String)]) -> R<usize> {
+    if pins.is_empty() { return Ok(0) }
+    let path = project_path(cwd);
+    alone(&path, Which::Local, || {
+        let mut lock = read_local_to_pin(cwd)?;
+        let all = skills_mut(&mut lock);
+        let mut n = 0;
+        for (name, entry, commit) in pins {
+            if let Some(Json::Obj(e)) = all.get_mut(name) && !e.get("commit").is_some_and(Json::truthy) && sorted(&Json::Obj(e.clone())) == sorted(entry) { e.set("commit", commit); n += 1 }
+        }
+        if n > 0 { write(&path, &lock)? }
+        Ok(n)
+    })
+}
+/// `lockChangeReason`: how an install would change what is locked.
+pub fn change_reason(lock: &Json, name: &str, entry: &Obj) -> Option<String> {
+    let text = |o: &Json, k: &str| o.get(k).and_then(Json::as_str).filter(|v| !v.is_empty()).map(String::from);
+    let Some(old) = skills(lock).get(name) else { return Some(format!("{name} is not in skills-lock.json")) };
+    let new = Json::Obj(entry.clone());
+    let Some(hash) = text(old, "computedHash") else { return Some(format!("{name} has no content hash in skills-lock.json (migrated from version 1, and the installed skill was missing or did not match)")) };
+    if Some(&hash) != text(&new, "computedHash").as_ref() { return Some(format!("{name} has changed since skills-lock.json was written")) }
+    let (was, is) = (text(old, "version"), text(&new, "version"));
+    let said = |v: &Option<String>| v.clone().unwrap_or_else(|| "unknown".into());
+    (was != is).then(|| format!("{name} comes from version {}, skills-lock.json has {}", said(&is), said(&was)))
+}
+/// `frozenLockfileError`.
+pub fn frozen_error(changes: &[String]) -> String { format!("Cannot install with --frozen-lockfile because skills-lock.json is not up to date:\n{}\nRun again with --no-frozen-lockfile to update it.", changes.iter().map(|c| format!("  {c}")).collect::<Vec<_>>().join("\n")) }
+
+/// `computeSkillFolderHash`. `root`: the clone the folder is in.
+pub fn folder_hash(dir: &str, root: Option<&str>) -> R<String> {
+    let Some(own) = real(dir) else { return Err(coded!(ENOENT, "ENOENT: no such file or directory, realpath '{dir}'")) };
+    Ok(hash_files(files(dir, root.unwrap_or(&own))))
+}
+/// `computeSkillFileHash`.
+pub fn file_hash(dir: &str, md: &str) -> R<String> { Ok(hash_files(vec![File { path: md.into(), content: fs::read(join!(dir, md)).map_err(|e| crate::fs::said(&e, "open", &join!(dir, md)))? }])) }
 
 /// One file of a skill folder for hashing: its path from the folder and its bytes.
 pub struct File { pub path: String, pub content: Vec<u8> }
@@ -104,8 +272,8 @@ pub fn files(dir: &str, root: &str) -> Vec<File> {
         if ancestors.iter().any(|a| a == real_dir) { return }
         ancestors.push(real_dir.into());
         for e in crate::discover::entries(dir).unwrap_or_default() {
-            let excluded = e.name == "metadata.json" || (e.is_dir && matches!(e.name.as_str(), ".git" | "__pycache__" | "__pypackages__"));
-            if excluded { continue }
+            let skip = crate::place::excluded(&e.name, e.is_dir);
+            if skip { continue }
             let full = join!(dir, e.name);
             let rel = format!("{prefix}{}", e.name);
             let (mut is_dir, mut child_real) = (e.is_dir, join!(real_dir, e.name));
@@ -113,7 +281,7 @@ pub fn files(dir: &str, root: &str) -> Vec<File> {
                 let Some(t) = real(&full) else { continue };
                 if !allowed_link(root, &t) { continue }
                 is_dir = fs::metadata(&t).is_ok_and(|m| m.is_dir());
-                if is_dir && matches!(e.name.as_str(), ".git" | "__pycache__" | "__pypackages__") { continue }
+                if is_dir && crate::place::excluded(&e.name, true) { continue }
                 child_real = t;
             } else if !is_dir && !e.is_file { continue }
             if is_dir { walk(&full, &child_real, &format!("{rel}/"), root, ancestors, out) } else if let Ok(content) = fs::read(&full) { out.push(File { path: rel, content }) }
@@ -147,7 +315,7 @@ pub fn hash_files(mut files: Vec<File>) -> String {
         h.update(b"\0");
         h.update(&f.content);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex(h)
 }
 
 /// `getSkillFolderHashFromTree`: the git tree SHA of the skill's folder, from GitHub's tree answer.

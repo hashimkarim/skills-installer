@@ -12,10 +12,12 @@ import { gzipSync } from "node:zlib";
 
 export const ROOT = resolve(import.meta.dirname, "..");
 /** The binary under test. */
-export const BIN = resolve(process.env.SKILL_STACK_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skill-stack.exe" : "skill-stack"));
+export const BIN = resolve(process.env.SKILL_STACK_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skills.exe" : "skills"));
 
 const TMP = mkdtempSync(join(tmpdir(), "skill-stack-"));
-process.on("exit", () => rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }));
+/** A case may have left a folder nothing can be taken out of. */
+const open = (dir: string) => { chmodSync(dir, 0o700); for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) open(join(dir, e.name)); };
+process.on("exit", () => { open(TMP); rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }); });
 export const temp = (name: string) => mkdtempSync(join(TMP, `${name}-`));
 
 /** A throwaway HOME where these agents are present. */
@@ -35,12 +37,21 @@ export type Ran = { status: number; stdout: string; stderr: string };
 /** Async, so this process's own server can answer it. */
 export function exec(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, shell = false): Promise<Ran> {
   return new Promise((done) => {
-    execFile(cmd, args, { cwd, env, shell, encoding: "utf8", timeout: 10 * 60_000, maxBuffer: 64 << 20 }, (err, stdout, stderr) => {
+    const child = execFile(cmd, args, { cwd, env, shell, encoding: "utf8", timeout: 10 * 60_000, maxBuffer: 64 << 20 }, (err, stdout, stderr) => {
       done({ status: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr });
     });
+    child.stdin!.end();
   });
 }
 export const ok = (r: Ran) => { assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
+
+/**
+ * What a program printed, without what differs by nature: colours, the spinner's
+ * passing frames, this HOME's place, and `npx`, which this tool's hints leave out.
+ */
+export const said = (text: string, h: string) => text
+  .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[◒◐◓◑]  [^\n│◇■▲└◒◐◓◑]*/g, "").replace(/\x1b\][^\x07]*\x07/g, "")
+  .replaceAll(h, "HOME").replace(/\/tmp\/skills-[\w-]+/g, "TEMP").replace(/npx skills/g, "skills");
 
 let package_: Promise<string> | undefined;
 /** The real skills CLI, at the release the binary says it matches, installed once in a throwaway folder: its package's path. */
@@ -87,7 +98,7 @@ export class Hub {
     return this.git(name, "rev-parse", "HEAD");
   }
   /** Makes git in this HOME find the repos here. */
-  use(h: string, at = "https://github.com/") { writeFileSync(join(h, ".gitconfig"), `[url "${pathToFileURL(this.dir)}/"]\n\tinsteadOf = ${at}\n[protocol "file"]\n\tallow = always\n`); }
+  use(h: string, ...at: string[]) { writeFileSync(join(h, ".gitconfig"), `[url "${pathToFileURL(this.dir)}/"]\n${(at.length ? at : ["https://github.com/"]).map((a) => `\tinsteadOf = ${a}\n`).join("")}[protocol "file"]\n\tallow = always\n`); }
 }
 
 /** Every path under `dir` with its mode, link target or content hash; a lock is shown whole, its times blanked. `skip`: paths left out. */
