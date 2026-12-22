@@ -15,6 +15,24 @@ pub fn trim_end(s: &str) -> &str { s.trim_end_matches(is_space) }
 /// The order `sort()` gives strings.
 pub fn order(a: &str, b: &str) -> Ordering { a.encode_utf16().cmp(b.encode_utf16()) }
 
+/// `decodeURIComponent`, or the text itself where that would throw.
+pub fn decode_uri(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'%' { out.push(b[i]); i += 1; continue }
+        let Some(n) = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) else { return s.into() };
+        out.push(n);
+        i += 3;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.into())
+}
+/// `encodeURIComponent`.
+pub fn encode_uri(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 pub fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) }
 
 /// `new Date(ms).toISOString()`, for years 1970 to 9999.
@@ -42,6 +60,11 @@ mod tests {
         l.sort_by(|a, b| order(a, b));
         assert_eq!(l, ["B", "a", "😀", "\u{ffff}"], "UTF-16 order, not UTF-8");
         assert_eq!(trim("\u{feff}\u{a0} x\u{85}\n"), "x\u{85}");
+    }
+
+    #[test]
+    fn uri_parts_decode_whole_or_not_at_all() {
+        assert_eq!([decode_uri("a%2Fb%C3%A9"), decode_uri("100%"), decode_uri("%ff"), encode_uri("a/b é(1)")], ["a/bé", "100%", "%ff", "a%2Fb%20%C3%A9(1)"]);
     }
 
     #[test]
