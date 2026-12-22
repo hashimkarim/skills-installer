@@ -6,14 +6,15 @@ use crate::fs::{Error, R};
 use crate::prompt::NobodyThere;
 use crate::run::Env;
 use crate::ui::{self, sgr};
-use crate::{add, coded, install, list, remove, sync, update};
+use crate::{add, coded, config_command, install, list, remove, sync, update};
 
 fn painted(text: &str) -> String {
     let mut t = text.to_string();
-    for (k, code) in [("BOLD", "1"), ("DIM", "38;5;102"), ("TEXT", "38;5;145"), ("RESET", "0"), ("G0", "38;5;250"), ("G1", "38;5;248"), ("G2", "38;5;245"), ("G3", "38;5;243"), ("G4", "38;5;240"), ("G5", "38;5;238")] { t = t.replace(&format!("{{{k}}}"), &sgr(code)) }
+    for (k, code) in [("BOLD", "1"), ("CYAN", "36"), ("YELLOW", "33"), ("DIM", "38;5;102"), ("TEXT", "38;5;145"), ("RESET", "0"), ("G0", "38;5;250"), ("G1", "38;5;248"), ("G2", "38;5;245"), ("G3", "38;5;243"), ("G4", "38;5;240"), ("G5", "38;5;238")] { t = t.replace(&format!("{{{k}}}"), &sgr(code)) }
     t
 }
 fn logo() { ui::out(&painted(include_str!("text/logo.txt"))) }
+pub fn config_help() { ui::out(&painted(include_str!("text/config.txt"))) }
 fn help() { ui::out(&painted(include_str!("text/help.txt"))) }
 
 /// Runs a command line in this process; the exit code.
@@ -53,7 +54,7 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
         _ => {}
     }
     if rest.iter().any(|a| a == "--help" || a == "-h") {
-        match cmd { "remove" | "rm" | "r" => ui::out(&painted(include_str!("text/remove.txt"))), _ => help() }
+        match cmd { "remove" | "rm" | "r" => ui::out(&painted(include_str!("text/remove.txt"))), "config" => config_help(), _ => help() }
         return Ok(());
     }
     let person = cx.caller().is_none();
@@ -72,7 +73,8 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
             add::run(cx, words.first().map(String::as_str), o, &c)
         }
         "remove" | "rm" | "r" => { let (names, o) = remove::parse(rest)?; let c = config(cx, rest, o.no_config, o.no_telemetry, None)?; remove::run(cx, names, o, &c) }
-        "config" | "find" | "search" | "f" | "s" | "init" | "use" => Err(later(cmd)),
+        "config" => config_command::run(cx, rest),
+        "find" | "search" | "f" | "s" | "init" | "use" => Err(later(cmd)),
         "experimental_install" => restore(cx, rest),
         "sync" | "experimental_sync" => {
             let mut o = sync::parse(rest)?;

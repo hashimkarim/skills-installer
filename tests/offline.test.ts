@@ -231,14 +231,16 @@ test("sync links what packages ship, and takes away only what it put there", asy
   assert.deepEqual(lock(join(cwd, "skills-lock.json")).skills, {});
 });
 
-test("what isn't ported is refused by name, never ignored", async () => {
-  const h = home();
-  for (const args of [["find"], ["config", "list"], ["init"], ["use", "o/r"]]) {
-    const r = await run(h, "http://127.0.0.1:9", args);
-    assert.equal(r.status, 1, args.join(" "));
-    assert.match(r.stderr, new RegExp(`${args[0]} isn't supported yet`));
-  }
-  assert.deepEqual(readdirSync(h), [".claude"]);
+test("a setting written to the project's file is the one used, and what can't be used is refused", async () => {
+  const h = home(), cwd = temp("project"), go = (...args: string[]) => run(h, "http://127.0.0.1:9", args, { cwd });
+  writeFileSync(join(cwd, "skills.config.yaml"), "# mine\nmode: symlink # why\n");
+  ok(await go("config", "set", "mode", "copy"));
+  assert.equal(readFileSync(join(cwd, "skills.config.yaml"), "utf8"), "# mine\nmode: copy # why\n");
+  assert.match(ok(await go("config", "get", "mode")), /copy/);
+  const r = await go("config", "set", "mode", "fast");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr + r.stdout, /mode/);
+  assert.equal(readFileSync(join(cwd, "skills.config.yaml"), "utf8"), "# mine\nmode: copy # why\n");
 });
 
 test("a project install with no agent found goes to the shared folder and the agents with a folder of their own", () => withGitHub(PACK, {}, async (gh) => {

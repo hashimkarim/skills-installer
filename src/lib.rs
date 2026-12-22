@@ -10,6 +10,7 @@ mod batch;
 mod blob;
 mod cli;
 mod config;
+mod config_command;
 mod cx;
 mod discover;
 mod download;
@@ -50,6 +51,7 @@ mod ui;
 mod update;
 mod wellknown;
 mod yaml;
+mod yaml_doc;
 mod yaml_write;
 
 #[doc(hidden)]

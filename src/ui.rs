@@ -36,7 +36,8 @@ pub fn init(env: &Env, args: &[String]) {
     CI.store(env.get("CI") == Some("true"), Ordering::Relaxed);
 }
 /// `process.exitCode = 1`.
-pub fn fail() { EXIT.with(|e| e.set(1)) }
+pub fn fail() { exit_with(1) }
+pub fn exit_with(code: i32) { EXIT.with(|e| e.set(code)) }
 pub fn exit_code() -> i32 { EXIT.with(Cell::get) }
 
 pub fn quiet() -> bool { QUIET.with(Cell::get) }

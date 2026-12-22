@@ -3,82 +3,273 @@
 //! counted in UTF-16 units, as JavaScript counts them.
 
 use crate::json::{number, Json};
+use crate::yaml_doc::{Doc, Format, Kind, Node, Style};
 
 const WIDTH: usize = 80;
 const MIN_CONTENT: usize = 20;
 
-#[derive(Clone, Copy)]
-struct Ctx<'a> { indent: &'a str, key: bool, at_start: Option<usize> }
+/// `flow`: inside `{}` or `[]`. `bare`: every value here is left out. `force`: indent a block at the top.
+#[derive(Clone, Default)]
+struct Ctx { indent: String, key: bool, at_start: Option<usize>, flow: bool, bare: bool, force: bool }
+/// Text, whether its comment is in it, and whether it ends in line breaks that are kept.
+#[derive(Default)]
+struct Out { text: String, commented: bool, kept: bool }
+impl From<String> for Out { fn from(text: String) -> Self { Out { text, ..Out::default() } } }
 
 /// `stringify(value)`.
-pub fn stringify(v: &Json) -> String {
-    node(v, Ctx { indent: "", key: false, at_start: None }) + "\n"
+pub fn stringify(v: &Json) -> String { Writer::default().node(&Node::of(v), &mut Ctx::default()).text + "\n" }
+/// A map or list that is a key, as the text JavaScript makes of it.
+pub fn key(n: &Node) -> String {
+    let bare = Node { anchor: None, tag: None, ..n.clone() };
+    Writer { tags: vec![("!!".into(), CORE.into())], ..Writer::default() }.node(&bare, &mut Ctx { flow: true, ..Ctx::default() }).text
+}
+
+/// `Document.toString`.
+pub fn document(doc: &Doc) -> Result<String, String> {
+    let mut w = Writer { tags: doc.tags.clone(), ..Writer::default() };
+    let mut lines: Vec<String> = vec![];
+    if let Some(v) = &doc.version { lines.push(format!("%YAML {v}")) }
+    let mut used = vec![];
+    if let Some(n) = &doc.contents { tags_of(n, &mut used) }
+    for (h, p) in &doc.tags { if (h != "!!" || p != CORE) && used.iter().any(|t| t.starts_with(p)) { lines.push(format!("%TAG {h} {p}")) } }
+    if !lines.is_empty() { lines = vec![lines.join("\n")] }
+    let directives = !lines.is_empty() || doc.start;
+    if directives { lines.push("---".into()) }
+    if !doc.before.is_empty() { if lines.len() != 1 { lines.insert(0, String::new()) } lines.insert(0, indented(&hashed(&doc.before), "")) }
+    let (mut kept, mut inline) = (false, false);
+    match &doc.contents {
+        None => lines.push("null".into()),
+        Some(n) => {
+            if n.space && directives { lines.push(String::new()) }
+            if !n.before.is_empty() { lines.push(indented(&hashed(&n.before), "")) }
+            let mut o = w.node(n, &mut Ctx { force: !doc.comment.is_empty(), ..Ctx::default() });
+            inline = !n.comment.is_empty() && !o.commented;
+            if inline { let c = line_comment(&o.text, "", &hashed(&n.comment)); o.text.push_str(&c) }
+            kept = n.comment.is_empty() && o.kept;
+            if o.text.starts_with(['|', '>']) && lines.last().is_some_and(|l| l == "---") { lines.pop(); lines.push(format!("--- {}", o.text)) } else { lines.push(o.text) }
+        }
+    }
+    let after = hashed(if kept { doc.comment.trim_start_matches('\n') } else { &doc.comment });
+    if doc.end {
+        let c = hashed(&doc.comment);
+        if c.is_empty() { lines.push("...".into()) } else if c.contains('\n') { lines.push("...".into()); lines.push(indented(&c, "")) } else { lines.push(format!("... {c}")) }
+    } else if !after.is_empty() {
+        if (!kept || inline) && lines.last().is_some_and(|l| !l.is_empty()) { lines.push(String::new()) }
+        lines.push(indented(&after, ""));
+    }
+    match w.wrong { Some(e) => Err(e), None => Ok(lines.join("\n") + "\n") }
+}
+fn tags_of<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
+    out.extend(n.tag.as_deref());
+    match &n.kind { Kind::Map { items, .. } => for (k, v) in items { tags_of(k, out); if let Some(v) = v { tags_of(v, out) } }, Kind::Seq { items, .. } => for x in items { tags_of(x, out) }, _ => {} }
+}
+
+const CORE: &str = "tag:yaml.org,2002:";
+/// `stringifyComment`.
+fn hashed(c: &str) -> String { re!(r"[^\n\r\u{2028}\u{2029}]+").replace_all(c, |l: &regex::Captures| if &l[0] == " " { "#".into() } else { format!("#{}", &l[0]) }).into_owned() }
+fn indented(c: &str, indent: &str) -> String {
+    if !c.is_empty() && c.chars().all(|c| c == '\n') { return c[1..].into() }
+    re!(r"[^\n\r\u{2028}\u{2029}]+").replace_all(c, |l: &regex::Captures| if l[0].trim_matches(' ').is_empty() { l[0].to_string() } else { format!("{indent}{}", &l[0]) }).into_owned()
+}
+fn line_comment(s: &str, indent: &str, c: &str) -> String { if s.ends_with('\n') { indented(c, indent) } else if c.contains('\n') { format!("\n{}", indented(c, indent)) } else { format!("{}{c}", if s.ends_with(' ') { "" } else { " " }) } }
+fn before(lines: &mut Vec<String>, n: &Node, indent: &str, kept: bool) {
+    if !kept && n.space { lines.push(String::new()) }
+    let c = if kept { n.before.trim_start_matches('\n') } else { &n.before };
+    if !c.is_empty() { lines.push(crate::js::trim_start(&indented(&hashed(c), indent)).into()) }
+}
+
+#[derive(Default)]
+struct Writer { anchors: Vec<String>, tags: Vec<(String, String)>, wrong: Option<String> }
+impl Writer {
+    /// `stringify`.
+    fn node(&mut self, n: &Node, ctx: &mut Ctx) -> Out {
+        if let Kind::Alias(name) = &n.kind {
+            if !self.anchors.contains(name) { self.wrong.get_or_insert(format!("Unresolved alias (the anchor must be set before the alias): {name}")); }
+            return format!("*{name}{}", if ctx.key { " " } else { "" }).into();
+        }
+        let mut props: Vec<String> = vec![];
+        if let Some(a) = &n.anchor { self.anchors.push(a.clone()); props.push(format!("&{a}")) }
+        if let Some(t) = &n.tag {
+            let short = self.tags.iter().find_map(|(h, p)| Some(format!("{h}{}", crate::re!(r"[!,\[\]{}]").replace_all(t.strip_prefix(p.as_str())?, |c: &regex::Captures| format!("%{:02X}", c[0].as_bytes()[0])))));
+            props.push(short.unwrap_or_else(|| if t.starts_with('!') { t.clone() } else { format!("!<{t}>") }));
+        }
+        let props = props.join(" ");
+        if !props.is_empty() { ctx.at_start = Some(ctx.at_start.unwrap_or(0) + len(&props) + 1) }
+        let mut o = match &n.kind {
+            Kind::Scalar { value, source, style, format, decimals } => text_of(value, source.as_deref(), *style, *format, *decimals, &n.comment, n.tag.as_deref(), ctx),
+            Kind::Map { items, flow } => { let mut c = ctx.clone(); c.bare = c.bare || items.iter().all(|(_, v)| v.is_none()); if c.flow || *flow { self.flow(items.len(), |i| (Some(&items[i].0), items[i].1.as_ref()), ['{', '}'], &c, "") } else { self.block(n, items.len(), |i| (Some(&items[i].0), items[i].1.as_ref()), "", &c) } }
+            Kind::Seq { items, flow } => if ctx.flow || *flow { self.flow(items.len(), |i| (None, Some(&items[i])), ['[', ']'], ctx, "  ") } else { self.block(n, items.len(), |i| (None, Some(&items[i])), "- ", ctx) },
+            Kind::Alias(_) => unreachable!("done above"),
+        };
+        if !props.is_empty() { o.text = if n.is_scalar() || o.text.starts_with(['{', '[']) { format!("{props} {}", o.text) } else { format!("{props}\n{}{}", ctx.indent, o.text) } }
+        o
+    }
+    /// `stringifyBlockCollection`. `at` gives an item's key, if it is a pair, and its value.
+    fn block<'a>(&mut self, n: &Node, count: usize, at: impl Fn(usize) -> (Option<&'a Node>, Option<&'a Node>), dash: &str, ctx: &Ctx) -> Out {
+        let inner = format!("{}{}", ctx.indent, if dash.is_empty() { "" } else { "  " });
+        let mut ic = Ctx { indent: inner.clone(), ..ctx.clone() };
+        let (mut kept, mut lines) = (false, vec![]);
+        for i in 0..count {
+            let (key, value) = at(i);
+            let lead = key.or(value).expect("an item is something");
+            before(&mut lines, lead, &ctx.indent, kept);
+            let mut o = match key { Some(k) => self.pair(k, value, &ic), None => self.node(lead, &mut ic) };
+            kept = o.kept;
+            if key.is_none() && !lead.comment.is_empty() && !o.commented { let c = line_comment(&o.text, &inner, &hashed(&lead.comment)); o.text.push_str(&c); kept = false }
+            lines.push(format!("{dash}{}", o.text));
+        }
+        let mut s = String::new();
+        if lines.is_empty() { s = if dash.is_empty() { "{}" } else { "[]" }.into() }
+        for (i, l) in lines.iter().enumerate() { if i > 0 { s.push('\n'); if !l.is_empty() { s.push_str(&ctx.indent) } } s.push_str(l) }
+        if n.comment.is_empty() { return Out { text: s, commented: false, kept } }
+        s.push('\n');
+        s.push_str(&indented(&hashed(&n.comment), &ctx.indent));
+        Out { text: s, commented: true, kept: false }
+    }
+    /// `stringifyFlowCollection`.
+    fn flow<'a>(&mut self, count: usize, at: impl Fn(usize) -> (Option<&'a Node>, Option<&'a Node>), ends: [char; 2], ctx: &Ctx, more: &str) -> Out {
+        let inner = format!("{}{more}  ", ctx.indent);
+        let mut ic = Ctx { indent: inner.clone(), flow: true, ..ctx.clone() };
+        let (mut split, mut lines) = (false, vec![]);
+        let mut seen = 0;
+        for i in 0..count {
+            let (key, value) = at(i);
+            before(&mut lines, key.or(value).expect("an item is something"), &ctx.indent, false);
+            let mut comment = value.map_or("", |v| v.comment.as_str());
+            if let Some(k) = key { split |= !k.comment.is_empty() || value.is_some_and(|v| !v.before.is_empty()); if value.is_none() { comment = &k.comment } }
+            split |= !comment.is_empty();
+            let mut o = match (key, value) { (Some(k), v) => self.pair(k, v, &ic), (None, v) => self.node(v.expect("a value"), &mut ic) };
+            if o.commented { comment = "" }
+            split |= lines.len() > seen || o.text.contains('\n');
+            if i + 1 < count { o.text.push(',') }
+            if !comment.is_empty() { let c = line_comment(&o.text, &inner, &hashed(comment)); o.text.push_str(&c) }
+            lines.push(o.text);
+            seen = lines.len();
+        }
+        let [open, close] = ends;
+        if lines.is_empty() { return format!("{open}{close}").into() }
+        if split || lines.iter().map(|l| len(l) + 2).sum::<usize>() + 2 > WIDTH {
+            let body: String = lines.iter().map(|l| if l.is_empty() { "\n".into() } else { format!("\n  {}{l}", ctx.indent) }).collect();
+            return format!("{open}{body}\n{}{close}", ctx.indent).into();
+        }
+        format!("{open} {} {close}", lines.join(" ")).into()
+    }
+    /// `stringifyPair`.
+    fn pair(&mut self, k: &Node, v: Option<&Node>, outer: &Ctx) -> Out {
+        let block_key = matches!(&k.kind, Kind::Scalar { style: Style::Folded | Style::Literal, .. });
+        let mut explicit = (!k.comment.is_empty() && v.is_none() && !outer.flow) || !k.is_scalar() || block_key;
+        let mut ctx = Ctx { bare: false, key: !explicit && !outer.bare, indent: format!("{}  ", outer.indent), ..outer.clone() };
+        let mut o = self.node(k, &mut ctx);
+        if !explicit && !ctx.flow && len(&o.text) > 1024 { explicit = true }
+        let said = o.commented;
+        if ctx.flow {
+            if outer.bare || v.is_none() { let text = if o.text.is_empty() { "?".into() } else if explicit { format!("? {}", o.text) } else { o.text }; return Out { text, commented: said, kept: false } }
+        } else if outer.bare || (v.is_none() && explicit) {
+            let mut text = format!("? {}", o.text);
+            let own = !k.comment.is_empty() && !said;
+            if own { let c = line_comment(&text, &ctx.indent, &hashed(&k.comment)); text.push_str(&c) }
+            return Out { text, commented: false, kept: !own && o.kept };
+        }
+        let own = !k.comment.is_empty() && !said;
+        let note = |s: &mut String, c: &str, indent: &str| { let c = line_comment(s, indent, &hashed(c)); s.push_str(&c) };
+        if explicit { if own { note(&mut o.text, &k.comment, &ctx.indent) } o.text = format!("? {}\n{}:", o.text, outer.indent) }
+        else { o.text.push(':'); if own { note(&mut o.text, &k.comment, &ctx.indent) } }
+        let mut s = o.text;
+        ctx.key = false;
+        let null = Node::of(&Json::Null);
+        let value = v.unwrap_or(&null);
+        if !explicit && !own && value.is_scalar() && v.is_some() { ctx.at_start = Some(len(&s) + 1) }
+        let vo = self.node(value, &mut ctx);
+        let gap = if own || value.space || !value.before.is_empty() {
+            let mut g = String::from(if value.space { "\n" } else { "" });
+            if !value.before.is_empty() { g.push('\n'); g.push_str(&indented(&hashed(&value.before), &ctx.indent)) }
+            if vo.text.is_empty() && !ctx.flow { if g == "\n" && !value.comment.is_empty() { g.push('\n') } } else { g.push('\n'); g.push_str(&ctx.indent) }
+            g
+        } else if !explicit && value.is_collection() {
+            let flow = ctx.flow || value.len() == 0 || matches!(value.kind, Kind::Map { flow: true, .. } | Kind::Seq { flow: true, .. });
+            let nl = vo.text.find('\n');
+            // Tags and anchors on a line of their own stay by the key.
+            let props = nl.is_some_and(|nl| vo.text.starts_with(['&', '!']) && {
+                let mut sp = vo.text.find(' ');
+                if let Some(a) = sp.filter(|a| vo.text.starts_with('&') && *a < nl && vo.text[a + 1..].starts_with('!')) { sp = vo.text[a + 1..].find(' ').map(|i| i + a + 1) }
+                sp.is_none_or(|sp| nl < sp)
+            });
+            if (nl.is_some() || !flow) && !props { format!("\n{}", ctx.indent) } else { " ".into() }
+        } else if vo.text.is_empty() || vo.text.starts_with('\n') { String::new() } else { " ".into() };
+        s.push_str(&gap);
+        s.push_str(&vo.text);
+        if ctx.flow { return Out { text: s, commented: vo.commented, kept: false } }
+        if !value.comment.is_empty() && !vo.commented { note(&mut s, &value.comment, &ctx.indent); return s.into() }
+        Out { text: s, commented: false, kept: vo.kept }
+    }
+}
+
+/// A scalar as its tag writes it.
+#[allow(clippy::too_many_arguments)]
+fn text_of(v: &Json, source: Option<&str>, style: Style, format: Format, decimals: usize, comment: &str, tag: Option<&str>, ctx: &Ctx) -> Out {
+    match v {
+        Json::Null => source.filter(|s| matches!(*s, "" | "~" | "null" | "Null" | "NULL")).unwrap_or("null").to_string().into(),
+        Json::Bool(b) => source.filter(|s| matches!((*s, b), ("true" | "True" | "TRUE", true) | ("false" | "False" | "FALSE", false))).map_or_else(|| b.to_string(), String::from).into(),
+        Json::Num(n) if n.is_nan() => ".nan".to_string().into(),
+        Json::Num(n) if n.is_infinite() => if *n < 0.0 { "-.inf" } else { ".inf" }.to_string().into(),
+        Json::Num(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 1e21 && matches!(format, Format::Oct | Format::Hex) => { let i = *n as u128; if format == Format::Oct { format!("0o{i:o}") } else { format!("0x{i:x}") }.into() }
+        Json::Num(n) if format == Format::Exp => { let s = format!("{n:e}"); if s.contains("e-") { s } else { s.replace('e', "e+") }.into() }
+        Json::Num(n) => {
+            let mut s = if *n == 0.0 && n.is_sign_negative() { "-0".into() } else { number(*n) };
+            if decimals > 0 && format == Format::None && tag.is_none_or(|t| t == "tag:yaml.org,2002:float") && !s.contains('e') {
+                let dot = s.find('.').unwrap_or_else(|| { s.push('.'); s.len() - 1 });
+                while s.len() - dot - 1 < decimals { s.push('0') }
+            }
+            s.into()
+        }
+        Json::Str(s) => scalar(s, style, comment, ctx),
+        // A node holds these as items.
+        Json::Arr(_) | Json::Obj(_) => String::new().into(),
+    }
 }
 
 fn units(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 fn text(u: &[u16]) -> String { String::from_utf16_lossy(u) }
 fn len(s: &str) -> usize { s.encode_utf16().count() }
 
-fn node(v: &Json, ctx: Ctx) -> String {
-    match v {
-        Json::Null => "null".into(),
-        Json::Bool(b) => b.to_string(),
-        Json::Num(n) if n.is_nan() => ".nan".into(),
-        Json::Num(n) if n.is_infinite() => if *n < 0.0 { "-.inf" } else { ".inf" }.into(),
-        Json::Num(n) if *n == 0.0 && n.is_sign_negative() => "-0".into(),
-        Json::Num(n) => number(*n),
-        Json::Str(s) => scalar(s, ctx),
-        Json::Arr(a) if a.is_empty() => "[]".into(),
-        Json::Obj(o) if o.is_empty() => "{}".into(),
-        Json::Arr(a) => {
-            let inner = format!("{}  ", ctx.indent);
-            a.iter().map(|x| format!("- {}", node(x, Ctx { indent: &inner, key: false, at_start: ctx.at_start }))).collect::<Vec<_>>().join(&format!("\n{}", ctx.indent))
-        }
-        Json::Obj(o) => o.iter().map(|(k, x)| pair(k, x, ctx)).collect::<Vec<_>>().join(&format!("\n{}", ctx.indent)),
-    }
-}
-
-fn pair(k: &str, v: &Json, ctx: Ctx) -> String {
-    let indent = format!("{}  ", ctx.indent);
-    let mut key = scalar(k, Ctx { indent: &indent, key: true, at_start: ctx.at_start });
-    let long = len(&key) > 1024;
-    if long { key = format!("? {key}\n{}:", ctx.indent) } else { key.push(':') }
-    let nested = matches!(v, Json::Arr(_) | Json::Obj(_));
-    let value = node(v, Ctx { indent: &indent, key: false, at_start: if long || nested { ctx.at_start } else { Some(len(&key) + 1) } });
-    let block = match v { Json::Arr(a) => !a.is_empty(), Json::Obj(o) => !o.is_empty(), _ => false };
-    let gap = if !long && block { format!("\n{indent}") } else if value.starts_with('\n') { String::new() } else { " ".into() };
-    format!("{key}{gap}{value}")
-}
-
 /// Text that would start a new document.
 fn marks_document(s: &str) -> bool { re!(r"(?m)^(?:%|---|\.\.\.)").is_match(s) }
 
 /// `stringifyString`.
-fn scalar(s: &str, ctx: Ctx) -> String {
-    if re!(r"[\x00-\x08\x0b-\x1f\x7f-\u{9f}]").is_match(s) { return double(s, ctx) }
-    if ctx.key && s.contains('\n') { return quoted(s, ctx) }
+fn scalar(s: &str, style: Style, comment: &str, ctx: &Ctx) -> Out {
+    if style == Style::Double || re!(r"[\x00-\x08\x0b-\x1f\x7f-\u{9f}]").is_match(s) { return double(s, ctx).into() }
+    let block = |force: bool| block(s, &if force { Ctx { force: true, ..ctx.clone() } } else { ctx.clone() }, style, comment);
+    match style {
+        Style::Folded | Style::Literal => return if ctx.key || ctx.flow { quoted(s, ctx).into() } else { block(false) },
+        Style::Single => return single(s, ctx).into(),
+        _ => {}
+    }
+    if (ctx.key && s.contains('\n')) || (ctx.flow && s.contains(['[', ']', '{', '}', ','])) { return quoted(s, ctx).into() }
     if re!(r#"^[\n\t ,\[\]{}#&*!|>'"%@`]|^[?-]$|^[?-][ \t]|[\n:][ \t]|[ \t]\n|[\n\t ]#|[\n\t :]$"#).is_match(s) {
-        return if ctx.key || !s.contains('\n') { quoted(s, ctx) } else { block(s, ctx, false) };
+        return if ctx.key || ctx.flow || !s.contains('\n') { quoted(s, ctx).into() } else { block(false) };
     }
-    if !ctx.key && s.contains('\n') { return block(s, ctx, false) }
+    if !ctx.key && !ctx.flow && style != Style::Plain && s.contains('\n') { return block(false) }
     if marks_document(s) {
-        if ctx.indent.is_empty() { return block(s, ctx, true) }
-        if ctx.key && ctx.indent == "  " { return quoted(s, ctx) }
+        if ctx.indent.is_empty() { return block(true) }
+        if ctx.key && ctx.indent == "  " { return quoted(s, ctx).into() }
     }
-    if s.is_empty() || re!(r"^(?:~|[Nn]ull|NULL|[Tt]rue|TRUE|[Ff]alse|FALSE|0o[0-7]+|[-+]?[0-9]+|0x[0-9a-fA-F]+|[-+]?\.(?:inf|Inf|INF)|\.nan|\.NaN|\.NAN|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)[eE][-+]?[0-9]+|[-+]?(?:\.[0-9]+|[0-9]+\.[0-9]*))$").is_match(s) { return quoted(s, ctx) }
-    if ctx.key { s.into() } else { fold(s, ctx.indent, Fold::Flow, ctx.at_start).0 }
+    let text = spread(s, &ctx.indent);
+    if s.is_empty() || re!(r"^(?:~|[Nn]ull|NULL|[Tt]rue|TRUE|[Ff]alse|FALSE|0o[0-7]+|[-+]?[0-9]+|0x[0-9a-fA-F]+|[-+]?\.(?:inf|Inf|INF)|\.nan|\.NaN|\.NAN|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)[eE][-+]?[0-9]+|[-+]?(?:\.[0-9]+|[0-9]+\.[0-9]*))$").is_match(&text) { return quoted(s, ctx).into() }
+    if ctx.key { text } else { fold(&text, &ctx.indent, Fold::Flow, ctx.at_start).0 }.into()
 }
-fn quoted(s: &str, ctx: Ctx) -> String { if s.contains('"') && !s.contains('\'') { single(s, ctx) } else { double(s, ctx) } }
+/// Each run of line breaks with one more, and the indent.
+fn spread(s: &str, indent: &str) -> String { re!(r"\n+").replace_all(s, |c: &regex::Captures| format!("{}\n{indent}", &c[0])).into_owned() }
+fn quoted(s: &str, ctx: &Ctx) -> String { if s.contains('"') && !s.contains('\'') { single(s, ctx) } else { double(s, ctx) } }
 /// The indent quoted text gets when it is at the top.
-fn quoted_indent<'a>(s: &str, ctx: Ctx<'a>) -> &'a str { if ctx.indent.is_empty() && marks_document(s) { "  " } else { ctx.indent } }
-fn single(s: &str, ctx: Ctx) -> String {
+fn quoted_indent<'a>(s: &str, ctx: &'a Ctx) -> &'a str { if ctx.indent.is_empty() && marks_document(s) { "  " } else { &ctx.indent } }
+fn single(s: &str, ctx: &Ctx) -> String {
     if (ctx.key && s.contains('\n')) || re!(r"[ \t]\n|\n[ \t]").is_match(s) { return double(s, ctx) }
     let indent = quoted_indent(s, ctx);
-    let inner = re!(r"\n+").replace_all(&s.replace('\'', "''"), |c: &regex::Captures| format!("{}\n{indent}", &c[0])).into_owned();
+    let inner = spread(&s.replace('\'', "''"), indent);
     let r = format!("'{inner}'");
     if ctx.key { r } else { fold(&r, indent, Fold::Flow, ctx.at_start).0 }
 }
-fn double(s: &str, ctx: Ctx) -> String {
+fn double(s: &str, ctx: &Ctx) -> String {
     let json: Vec<char> = Json::from(s).stringify("").chars().collect();
     let json_len: usize = json.iter().map(|c| c.len_utf16()).sum();
     let indent = quoted_indent(s, ctx);
@@ -111,12 +302,12 @@ fn double(s: &str, ctx: Ctx) -> String {
 fn over_limit(s: &str, indent: usize) -> bool { let limit = WIDTH - indent.min(WIDTH); len(s) > limit && s.split('\n').any(|l| len(l) > limit) }
 
 /// `blockString`.
-fn block(s: &str, ctx: Ctx, force: bool) -> String {
-    if re!(r"\n[\t ]+$").is_match(s) { return quoted(s, ctx) }
-    let indent = if ctx.indent.is_empty() && (force || marks_document(s)) { "  " } else { ctx.indent };
-    let literal = !over_limit(s, indent.len());
-    if s.is_empty() { return if literal { "|\n" } else { ">\n" }.into() }
-    let indented = |t: &str| re!(r"\n+").replace_all(t, |c: &regex::Captures| format!("{}{indent}", &c[0])).into_owned();
+fn block(s: &str, ctx: &Ctx, style: Style, comment: &str) -> Out {
+    if re!(r"\n[\t ]+$").is_match(s) { return quoted(s, ctx).into() }
+    let indent = if ctx.indent.is_empty() && (ctx.force || marks_document(s)) { "  " } else { &ctx.indent };
+    let literal = style != Style::Folded && (style == Style::Literal || !over_limit(s, indent.len()));
+    if s.is_empty() { return if literal { "|\n" } else { ">\n" }.to_string().into() }
+    let more = |t: &str| re!(r"\n+").replace_all(t, |c: &regex::Captures| format!("{}{indent}", &c[0])).into_owned();
     let mut value = s.trim_end_matches(['\n', '\t', ' ']);
     let end = &s[value.len()..];
     let chomp = match end.find('\n') { None => "-", Some(n) if value.is_empty() || n != end.len() - 1 => "+", _ => "" };
@@ -124,21 +315,23 @@ fn block(s: &str, ctx: Ctx, force: bool) -> String {
     if !tail.is_empty() {
         // Every run of line breaks but one at the very end.
         let body = tail.trim_end_matches('\n').len();
-        tail = format!("{}{}", indented(&tail[..body]), &tail[body..]);
+        tail = format!("{}{}", more(&tail[..body]), &tail[body..]);
     }
     let lead = value.len() - value.trim_start_matches([' ', '\n']).len();
     let spaced = value[..lead].contains(' ');
     let cut = value[..lead].rfind('\n').map_or(0, |n| n + 1);
     let cut = if cut == 0 && lead > 0 && !value[..lead].contains('\n') { 0 } else { cut };
-    let start = indented(&value[..cut]);
+    let start = more(&value[..cut]);
     value = &value[cut..];
-    let header = format!("{}{chomp}", if spaced { if indent.is_empty() { "1" } else { "2" } } else { "" });
+    let mut header = format!("{}{chomp}", if spaced { if indent.is_empty() { "1" } else { "2" } } else { "" });
+    if !comment.is_empty() { header.push_str(&format!(" {}", hashed(&re!(r" ?[\r\n]+").replace_all(comment, " ")))) }
+    let out = |text: String| Out { text, commented: !comment.is_empty(), kept: chomp == "+" };
     if !literal {
-        let folded = indented(&unfold_indented(&re!(r"\n+").replace_all(value, |c: &regex::Captures| format!("\n{}", &c[0]))));
+        let folded = more(&unfold_indented(&re!(r"\n+").replace_all(value, |c: &regex::Captures| format!("\n{}", &c[0]))));
         let (body, overflow) = fold(&format!("{start}{folded}{tail}"), indent, Fold::Block, Some(indent.len()));
-        if !overflow { return format!(">{header}\n{indent}{body}") }
+        if !overflow || style == Style::Folded { return out(format!(">{header}\n{indent}{body}")) }
     }
-    format!("|{header}\n{indent}{start}{}{tail}", indented(value))
+    out(format!("|{header}\n{indent}{start}{}{tail}", more(value)))
 }
 /// Lines that start with white space aren't folded, so the line break added before them goes again.
 fn unfold_indented(s: &str) -> String {

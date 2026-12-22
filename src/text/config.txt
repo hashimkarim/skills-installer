@@ -1,0 +1,55 @@
+
+{BOLD}Usage:{RESET} skills config [subcommand] [options]
+
+{BOLD}Description:{RESET}
+  View, edit, and validate skills CLI YAML configuration.
+  Write commands target local ({CYAN}./skills.config.yaml{RESET}) by default; pass {CYAN}-g, --global{RESET}
+  to target global config ({CYAN}~/.config/skills/config.yaml{RESET}), mirroring {CYAN}git config{RESET}.
+
+{BOLD}Subcommands:{RESET}
+  list (default)            Show effective merged config with source origin
+  get <key>                 Print a single config value (dot-notation, e.g. agents.default)
+  set <key> <value...>      Set a config key (preserves YAML comments)
+  unset <key>               Remove a config key (preserves YAML comments)
+  edit                      Open config in $VISUAL / $EDITOR and validate on close
+  path                      Print resolved config file path(s)
+  init                      Create a commented starter config file
+  validate                  Validate config file(s) strictly (exits 1 on any warning or error)
+
+{BOLD}Options:{RESET}
+  -l, --local               Target local project config (./skills.config.yaml)
+  -g, --global              Target global user config (~/.config/skills/config.yaml)
+  --json                    Output as JSON (for list / get / path / validate)
+  --force                   Overwrite existing file (for init)
+  -h, --help                Show this help message
+
+{BOLD}Keys:{RESET}
+  scope                     'project' | 'global' (global only)
+  telemetry                 true | false (global only)
+  mode                      'auto' | 'symlink' | 'copy'
+  lockfile                  true | false
+  gitignore                 'auto' | 'always' | false (true aliases 'auto')
+  audit                     true | false (global only)
+  audit.enabled             true | false (global only)
+  audit.exclude             <owner/repo | owner/repo@skill>... (global only)
+  fullDepth                 true | false
+  includeInternal           true | false
+  exclude                   <skill | glob>...
+  duplicates                'first' | 'error'
+  symlinks                  'follow' | 'reject'
+  git.submodules            'same-host' | 'all' (global only)
+  agents.include            <agent>...
+  agents.exclude            <agent>...
+  agents.default            <agent>...
+  wellKnown.maxIndexSize    <size> (e.g. '8MiB', '512KiB', or bytes; max 64MiB)
+
+{BOLD}Examples:{RESET}
+  {DIM}${RESET} skills config
+  {DIM}${RESET} skills config set mode copy
+  {DIM}${RESET} skills config set -g scope global
+  {DIM}${RESET} skills config set agents.default claude-code codex
+  {DIM}${RESET} skills config set audit.exclude acme-org/internal-skills
+  {DIM}${RESET} skills config get agents.default
+  {DIM}${RESET} skills config edit
+  {DIM}${RESET} skills config validate
+

@@ -1,0 +1,39 @@
+# yaml-language-server: $schema={SCHEMA}
+# Global skills CLI configuration (~/.config/skills/config.yaml)
+# Local project settings in ./skills.config.yaml override these per key
+# (except global-only keys: scope, telemetry, audit, git).
+
+# Default scope for commands: project | global
+# scope: global
+
+# Send anonymous usage telemetry: true | false
+# telemetry: true
+
+# Install method: auto | symlink | copy
+# mode: auto
+
+# Manage .gitignore entries for project skills: auto | always | false
+# gitignore: auto
+
+# Security audit checks: true | false | { enabled, exclude }
+# audit:
+#   enabled: true
+#   exclude:
+#     - owner/repo
+
+# Skill names or glob patterns to skip when installing
+# exclude: []
+
+# Git clone settings
+# git:
+#   submodules: same-host   # same-host | all
+
+# Target agent rules
+# agents:
+#   include: [claude-code, codex]
+#   exclude: []
+#   default: [claude-code]
+
+# Well-known discovery endpoints (default: 1MiB, max: 64MiB)
+# wellKnown:
+#   maxIndexSize: 1MiB

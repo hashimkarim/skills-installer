@@ -9,10 +9,11 @@ use crate::fs::{exists, read_text, real, Error, R};
 use crate::git::Submodules;
 use crate::json::{Json, Obj};
 use crate::path::{dirname, relative, resolve, SEP};
-use crate::{coded, join, ui, wellknown, yaml};
+use crate::{coded, join, re, ui, wellknown, yaml_doc};
 
 pub const SCHEMA_URL: &str = "https://skills.sh/schemas/config.json";
 const MAX_BYTES: u64 = 262_144;
+const MAX_ALIASES: usize = 50;
 const TOP: [&str; 14] = ["scope", "telemetry", "mode", "lockfile", "gitignore", "audit", "fullDepth", "includeInternal", "exclude", "duplicates", "symlinks", "git", "agents", "wellKnown"];
 const GLOBAL_ONLY: [&str; 4] = ["scope", "telemetry", "audit", "git"];
 /// `CONFIG_KEY_PATHS`: what `config get` and `config set` take.
@@ -162,9 +163,11 @@ pub fn find(yaml: &str) -> Option<(String, Option<Error>)> {
         _ => None,
     }
 }
-/// `SKILLS_CONFIG_PARSE_ERROR`; `at` is `:line:col`.
-pub fn unreadable(path: &str, at: &str, why: &str) -> Error {
-    coded!(SKILLS_CONFIG_PARSE_ERROR, "Invalid YAML in {path}{at}: {why}").fix("Fix the YAML syntax error or run `skills config validate` to inspect the file.")
+/// The YAML in a file.
+pub fn open(path: &str) -> R<yaml_doc::Doc> { yaml_doc::parse(&read_text(path)?).map_err(|e| unreadable(path, crate::js::trim(&re!(r"\s+").replace_all(&e, " ")))) }
+/// `SKILLS_CONFIG_PARSE_ERROR`.
+pub fn unreadable(path: &str, why: &str) -> Error {
+    coded!(SKILLS_CONFIG_PARSE_ERROR, "Invalid YAML in {path}: {why}").fix("Fix the YAML syntax error or run `skills config validate` to inspect the file.")
 }
 /// Whether a path from a folder stays in it.
 pub fn stays_in(rel: &str) -> bool { rel.is_empty() || !(rel.starts_with("..") || rel.contains(&format!("{SEP}..{SEP}"))) }
@@ -172,13 +175,13 @@ pub fn stays_in(rel: &str) -> bool { rel.is_empty() || !(rel.starts_with("..") |
 /// `readConfigFile`: its settings, and what is wrong with it.
 pub fn read_file(cx: &Cx, path: &str, layer: Layer) -> R<(Obj, Vec<Error>)> {
     if layer == Layer::Local && !real(path).is_some_and(|t| stays_in(&relative(&real(&cx.cwd).unwrap_or_else(|| resolve(&[&cx.cwd])), &t))) {
-        return Err(unreadable(path, "", "local config symlink points outside the project directory"));
+        return Err(unreadable(path, "local config symlink points outside the project directory"));
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES) { return Err(unreadable(path, "", &format!("config file exceeds maximum size of {MAX_BYTES} bytes"))) }
-    match yaml::document(&read_text(path)?).map_err(|e| unreadable(path, &e.at(), &e.why))? {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES) { return Err(unreadable(path, &format!("config file exceeds maximum size of {MAX_BYTES} bytes"))) }
+    match open(path)?.data(MAX_ALIASES).map_err(|e| unreadable(path, &e))? {
         Json::Null => Ok((Obj::new(), vec![])),
         Json::Obj(o) => Ok(check(&o, path, layer)),
-        _ => Err(unreadable(path, "", "config root must be a YAML mapping (object)")),
+        _ => Err(unreadable(path, "config root must be a YAML mapping (object)")),
     }
 }
 /// The folder a config file is in, links to it followed.
@@ -209,7 +212,7 @@ fn check(raw: &Obj, path: &str, layer: Layer) -> (Obj, Vec<Error>) {
         let one_of = |all: &[&str]| v.as_str().is_some_and(|s| all.contains(&s));
         let is_bool = matches!(v, Json::Bool(_));
         // The keys inside a key: known ones go to `take`.
-        let mut inside = |names: &[&str], wrong: &mut Vec<Error>, take: &mut dyn FnMut(&str, &Json, &mut Vec<Error>) -> Option<Json>| -> Option<Obj> {
+        let inside = |names: &[&str], wrong: &mut Vec<Error>, take: &mut dyn FnMut(&str, &Json, &mut Vec<Error>) -> Option<Json>| -> Option<Obj> {
             let mut out = Obj::new();
             for (s, x) in v.as_obj()?.iter() {
                 if !names.contains(&s.as_str()) { wrong.push(unknown(format!("{k}.{}", sanitize_metadata(s)), &names.iter().map(|n| format!("{k}.{n}")).collect::<Vec<_>>())); continue }

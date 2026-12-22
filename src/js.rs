@@ -10,6 +10,7 @@ pub fn is_space(c: char) -> bool {
     matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
 }
 pub fn trim(s: &str) -> &str { s.trim_matches(is_space) }
+pub fn trim_start(s: &str) -> &str { s.trim_start_matches(is_space) }
 pub fn trim_end(s: &str) -> &str { s.trim_end_matches(is_space) }
 
 /// `[...new Set(list)]`.
@@ -44,17 +45,19 @@ pub fn locale_order(a: &str, b: &str) -> Ordering {
 }
 
 /// `decodeURIComponent`, or the text itself where that would throw.
-pub fn decode_uri(s: &str) -> String {
+pub fn decode_uri(s: &str) -> String { decode_uri_strict(s).unwrap_or_else(|| s.into()) }
+/// `decodeURIComponent`; None where it would throw.
+pub fn decode_uri_strict(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] != b'%' { out.push(b[i]); i += 1; continue }
-        let Some(n) = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) else { return s.into() };
+        let Some(n) = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) else { return None };
         out.push(n);
         i += 3;
     }
-    String::from_utf8(out).unwrap_or_else(|_| s.into())
+    String::from_utf8(out).ok()
 }
 /// `encodeURIComponent`.
 pub fn encode_uri(s: &str) -> String {

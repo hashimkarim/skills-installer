@@ -48,6 +48,16 @@ golden("yaml", `
 const { setFrontmatterName } = await chunk("frontmatter"), { stringify } = createRequire(join(chunks, "x.js"))("yaml");
 console.log(JSON.stringify(cases.map((c) => c?.[0] === "name" && c.length === 3 ? setFrontmatterName(c[1], c[2]) : stringify(c))));`);
 
+golden("yaml-docs", `
+const { parseDocument } = createRequire(join(chunks, "x.js"))("yaml");
+console.log(JSON.stringify(cases.map(([text, changes = []]) => {
+  const doc = parseDocument(text, { prettyErrors: false });
+  if (doc.errors.length) return [doc.errors[0].message, parseDocument(text).errors[0].message];
+  let data; try { data = JSON.stringify(doc.toJS()); } catch (e) { data = e.message; }
+  if (changes.length && !doc.contents) return [data, "nothing"];
+  try { for (const [what, path, v] of changes) what === "set" ? doc.setIn(path, v) : doc.deleteIn(path); return [data, doc.toString()]; } catch (e) { return [data, e.message]; }
+})));`);
+
 golden("json-errors", `
 console.log(JSON.stringify(cases.map((c) => { try { JSON.parse(c); return ""; } catch (e) { return e.message; } })));`);
 

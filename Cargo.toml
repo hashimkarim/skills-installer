@@ -26,7 +26,6 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 url = "2"
-yaml-rust2 = { version = "0.10", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
