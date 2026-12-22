@@ -13,7 +13,7 @@ const TIME: Duration = Duration::from_secs(300);
 
 /// A skill skills.sh knows.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Hit { pub name: String, /** Its page: the address after skills.sh/. */ pub slug: String, /** The repo or site it is in; may be empty. */ pub source: String, pub installs: f64 }
+pub struct Hit { pub name: String, /** Its page: the address after skills.sh/. */ pub slug: String, /** The repo or site it is in; may be empty. */ pub source: String, /** None: skills.sh didn't say. */ pub installs: Option<f64> }
 
 /// `getSearchApiBase`.
 pub fn base(cx: &Cx) -> String { let b = sanitize_metadata(cx.env.get("SKILLS_API_URL").unwrap_or("")); let b = b.trim_end_matches('/'); if b.is_empty() { "https://skills.sh".into() } else { b.into() } }
@@ -30,7 +30,7 @@ pub fn exact(cx: &Cx, query: &str, owner: Option<&str>) -> R<Vec<Hit>> {
     let odd = || crate::fs::Error::from("skills.sh's answer can't be read");
     let body = crate::json::parse(&res.text()).ok_or_else(odd)?;
     let text = |s: &Json, k: &str| s.get(k).and_then(Json::as_str).map(sanitize_metadata);
-    body.get("skills").and_then(Json::as_arr).ok_or_else(odd)?.iter().map(|s| Ok(Hit { name: text(s, "name").ok_or_else(odd)?, slug: text(s, "id").ok_or_else(odd)?, source: text(s, "source").unwrap_or_default(), installs: s.get("installs").and_then(Json::as_num).unwrap_or(0.0) })).collect()
+    body.get("skills").and_then(Json::as_arr).ok_or_else(odd)?.iter().map(|s| Ok(Hit { name: text(s, "name").ok_or_else(odd)?, slug: text(s, "id").ok_or_else(odd)?, source: text(s, "source").unwrap_or_default(), installs: s.get("installs").and_then(Json::as_num) })).collect()
 }
 
 /// `searchRankedSkills`: the skills that match every word, how many those are, and after them the ones that
@@ -49,7 +49,7 @@ pub fn ranked(query: &str, ask: &(dyn Fn(&str) -> R<Vec<Hit>> + Sync)) -> R<(Vec
             match more.iter_mut().find(|(h, ..)| h.slug == hit.slug) { Some(m) => { m.1 += 1; m.2 = m.2.min(rank) } None => more.push((hit, 1, rank)) }
         }
     }
-    more.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)).then(b.0.installs.total_cmp(&a.0.installs)));
+    more.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)).then(b.0.installs.unwrap_or(0.0).total_cmp(&a.0.installs.unwrap_or(0.0))));
     all.extend(more.into_iter().take(25usize.saturating_sub(count)).map(|m| m.0));
     Ok((all, count))
 }
@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn skills_that_miss_one_word_come_after_and_by_how_often_they_are_found() {
-        let hit = |slug: &str, installs: f64| Hit { name: slug.into(), slug: slug.into(), source: String::new(), installs };
+        let hit = |slug: &str, installs: f64| Hit { name: slug.into(), slug: slug.into(), source: String::new(), installs: Some(installs) };
         let ask = |q: &str| -> R<Vec<Hit>> { Ok(match q { "a b c" => vec![hit("all", 1.0)], "b c" => vec![hit("all", 1.0), hit("once", 9.0), hit("twice", 0.0)], "a c" => vec![hit("twice", 0.0)], _ => return Err("down".into()) }) };
         let (l, exact) = ranked("a b c", &ask).unwrap();
         assert_eq!((l.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(), exact), (vec!["all", "twice", "once"], 1));

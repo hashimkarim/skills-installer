@@ -79,7 +79,7 @@ fn listed(s: &Skill) -> Listed { Listed { label: s.display().into(), description
 fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
 /// `includesNamedInternalSkills`.
 pub fn names_internal(l: Option<&[String]>) -> bool { l.is_some_and(|l| !l.iter().any(|n| n == "*") && l.iter().any(|n| !glob::is_pattern(n))) }
-fn no_match(asked: &[String], there: &[String]) -> Error {
+pub fn no_match(asked: &[String], there: &[String]) -> Error {
     coded!(SKILLS_NO_MATCHING_SKILLS, "No matching skills found for: {}", asked.join(", ")).fix(available(there))
 }
 /// `availableSkills`.

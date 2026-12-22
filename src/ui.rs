@@ -17,8 +17,12 @@ thread_local! {
     static ASIDE: Cell<bool> = const { Cell::new(false) };
     /// Kept rather than printed, for a caller of the library: whether it is for stderr, and the text.
     static KEPT: RefCell<Option<Vec<(bool, String)>>> = const { RefCell::new(None) };
+    /// Who is told of warnings instead of stderr (`withWarnings`).
+    static HEARS: RefCell<Option<Hears>> = const { RefCell::new(None) };
     static EXIT: Cell<i32> = const { Cell::new(0) };
 }
+/// Takes a warning.
+pub type Hears = Arc<dyn Fn(&Error) + Send + Sync>;
 static COLOR: AtomicBool = AtomicBool::new(false);
 static STYLE: AtomicBool = AtomicBool::new(false);
 static CI: AtomicBool = AtomicBool::new(false);
@@ -77,11 +81,12 @@ fn parts<T>(f: impl FnOnce() -> T) -> (T, Vec<(bool, String)>, i32) {
 /// `Promise.all(list.map(…))`, a few at a time. What each prints comes out in the list's order.
 pub fn each<T: Sync, U: Send>(list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
     if let [one] = list { return vec![ask(one)] }
-    let (quiet, aside) = (quiet(), ASIDE.with(Cell::get));
+    let (quiet, aside, hears) = (quiet(), ASIDE.with(Cell::get), HEARS.with(|h| h.borrow().clone()));
+    let hears = &hears;
     let mut out = Vec::with_capacity(list.len());
     for part in list.chunks(16) {
         std::thread::scope(|s| {
-            let jobs: Vec<_> = part.iter().map(|x| s.spawn(|| { QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); parts(|| ask(x)) })).collect();
+            let jobs: Vec<_> = part.iter().map(|x| s.spawn(|| { QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); HEARS.with(|h| h.replace(hears.clone())); parts(|| ask(x)) })).collect();
             for j in jobs {
                 let (r, said, code) = j.join().expect("no panic");
                 for (to_err, t) in said { if to_err { err(&t) } else { self::out(&t) } }
@@ -106,8 +111,10 @@ pub fn line(s: &str) { out(&format!("{s}\n")) }
 /// `console.log`, unless quiet (`logInfo`).
 pub fn info_line(s: &str) { if !quiet() { line(s) } }
 pub fn err_line(s: &str) { err(&format!("{s}\n")) }
-/// `warn(diagnostic)`: straight to stderr.
-pub fn warn(e: &Error) { err_line(&format_error(e)) }
+/// `warn(diagnostic)`: straight to stderr, unless somebody listens.
+pub fn warn(e: &Error) { match HEARS.with(|h| h.borrow().clone()) { Some(h) => h(e), None => err_line(&format_error(e)) } }
+/// `withWarnings`: runs `f`, telling `hears` what it warns of. Nothing it says is printed.
+pub fn heard<T>(hears: Hears, f: impl FnOnce() -> T) -> T { let was = HEARS.with(|h| h.replace(Some(hears))); let r = keep(f).0; HEARS.with(|h| h.replace(was)); r }
 
 fn paint(on: bool, open: &str, close: &str, replace: &str, s: &str) -> String {
     if !on { return s.into() }

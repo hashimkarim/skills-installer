@@ -73,6 +73,8 @@ impl<V> FromIterator<(String, V)> for Map<V> {
 }
 
 impl Json {
+    /// `JSON.parse`; None when it isn't JSON.
+    pub fn parse(text: &str) -> Option<Json> { parse(text) }
     pub fn as_str(&self) -> Option<&str> { if let Json::Str(s) = self { Some(s) } else { None } }
     pub fn as_obj(&self) -> Option<&Obj> { if let Json::Obj(o) = self { Some(o) } else { None } }
     pub fn as_obj_mut(&mut self) -> Option<&mut Obj> { if let Json::Obj(o) = self { Some(o) } else { None } }

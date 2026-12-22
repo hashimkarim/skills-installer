@@ -52,7 +52,7 @@ pub fn run(cx: &Cx, o: &Options, errors: &[Error]) -> R<()> {
         ui::line(&format!("{} skills add <owner/repo@skill>\n", dim("Install with")));
         for (i, h) in hits.iter().enumerate() {
             if i == exact { ui::line(&format!("{}\n", dim(&if exact == 0 { format!("No skills matched every term in \"{q}\". Partial matches:") } else { format!("Partial matches (some terms of \"{q}\"):") }))) }
-            ui::line(&format!("{}{}\n{}\n", text(&format!("{}@{}", if h.source.is_empty() { &h.slug } else { &h.source }, h.name)), badge(h.installs), dim(&format!("└ {base}/{}", h.slug))));
+            ui::line(&format!("{}{}\n{}\n", text(&format!("{}@{}", if h.source.is_empty() { &h.slug } else { &h.source }, h.name)), badge(h.installs.unwrap_or(0.0)), dim(&format!("└ {base}/{}", h.slug))));
         }
         return Ok(());
     }
@@ -86,7 +86,7 @@ fn pick(cx: &Cx, owner: Option<&str>) -> Option<Hit> {
         else {
             for (i, h) in hits.iter().take(8).enumerate() {
                 let on = i == at;
-                l.push(format!("  {} {}{}{}{}{}{}", if on { format!("{}>{}", sgr("1"), sgr("0")) } else { " ".into() }, if on { sgr("1") } else { sgr("38;5;145") }, h.name, sgr("0"), if h.source.is_empty() { String::new() } else { format!(" {}", dim(&h.source)) }, badge(h.installs), if busy && i == 0 { format!(" {}", dim("…")) } else { String::new() }));
+                l.push(format!("  {} {}{}{}{}{}{}", if on { format!("{}>{}", sgr("1"), sgr("0")) } else { " ".into() }, if on { sgr("1") } else { sgr("38;5;145") }, h.name, sgr("0"), if h.source.is_empty() { String::new() } else { format!(" {}", dim(&h.source)) }, badge(h.installs.unwrap_or(0.0)), if busy && i == 0 { format!(" {}", dim("…")) } else { String::new() }));
             }
         }
         l.extend([String::new(), dim("up/down navigate | enter select | esc cancel")]);

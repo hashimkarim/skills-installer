@@ -40,13 +40,13 @@ pub fn commit_of(f: &Fetcher, host: &str, repo: &str, tree: &Tree) -> Option<Str
 }
 
 /// A source's files in a temp folder, and the commit they are at.
-pub struct Checkout { pub scratch: Scratch, pub root: String, pub commit: Option<String> }
+pub struct Checkout { /** Kept so that the folder is. */ _scratch: Scratch, pub root: String, pub commit: Option<String> }
 /// A git source fetched: cloned by git, or a GitHub repo's tarball when there is no git to run.
 pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R<Checkout> {
     let git_ref = s.git_ref.as_deref();
     if !f.stand_in() && (s.kind != Kind::Github || git::available(env)) {
         let scratch = git::clone(&s.url, git_ref, s.subpath.as_deref(), submodules, env)?;
-        return Ok(Checkout { root: scratch.0.clone(), commit: git::head(&scratch.0, env), scratch });
+        return Ok(Checkout { root: scratch.0.clone(), commit: git::head(&scratch.0, env), _scratch: scratch });
     }
     let Some(repo) = s.owner_repo().filter(|r| crate::pat::repo(r)) else { bail!("Failed to clone {}: it names no GitHub repo", s.url) };
     let commit = match git_ref {
@@ -54,7 +54,7 @@ pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R
         r => match newest(f, "github.com", &repo, r) { Some((sha, _)) => sha.to_lowercase(), None => bail!("Failed to clone {}: GitHub gave no commit for {}. Installing git may help", s.url, r.unwrap_or("its default branch")) },
     };
     let (scratch, root) = download(f, &repo, &commit)?;
-    Ok(Checkout { scratch, root, commit: Some(commit) })
+    Ok(Checkout { _scratch: scratch, root, commit: Some(commit) })
 }
 
 /// A scratch folder that is removed when dropped, as the tool cleans its clone.

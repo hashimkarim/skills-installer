@@ -153,11 +153,7 @@ fn write_copy(s: &Skill, dest: &str, agent: &Agent) -> R<()> {
 }
 /// The skill's files copied to `dest`, for no agent in particular.
 pub fn copy(s: &Skill, dest: &str) -> R<()> { copy_dir(&s.path, dest, &Copying { root: &s.root(), agent: &crate::agents::all()[0], whole: s.whole }, &mut Vec::new()) }
-/// `rm(path, { recursive: true, force: true })`.
-pub fn remove(p: &str) -> R<()> {
-    let gone = match fs::symlink_metadata(p) { Ok(m) if m.is_dir() => fs::remove_dir_all(p), Ok(_) => fs::remove_file(p).or_else(|e| fs::remove_dir(p).map_err(|_| e)), Err(e) => Err(e) };
-    match gone { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(&e, "rm", p)), _ => Ok(()) }
-}
+pub use crate::fs::remove;
 
 struct Copying<'a> { root: &'a str, agent: &'a Agent, whole: bool }
 /// `copyDirectory`: links inside the repo are followed, others skipped with a warning; modes kept.

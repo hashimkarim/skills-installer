@@ -82,7 +82,29 @@ pub fn real(p: &str) -> Option<String> {
 }
 
 pub fn exists(p: &str) -> bool { fs::metadata(p).is_ok() }
-pub fn mkdirs(p: &str) -> R<()> { fs::create_dir_all(p).says("mkdir", p) }
+/// `mkdir(p, { recursive: true })`. A folder that may not be made is named itself, not the one wanted inside it.
+pub fn mkdirs(p: &str) -> R<()> {
+    fs::create_dir_all(p).map_err(|e| {
+        let mut at = p.to_string();
+        if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) { loop { let up = dirname(&at); if up == at || exists(&up) { break } at = up } }
+        said(&e, "mkdir", &at)
+    })
+}
+/// `rm(p, { recursive: true, force: true })`: a folder that may not be taken away keeps what is in it.
+pub fn remove(p: &str) -> R<()> { remove_at(p.as_ref()) }
+fn remove_at(p: &std::path::Path) -> R<()> {
+    let gone = |r: io::Result<()>, call: &str| match r { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(said(&e, call, &p.to_string_lossy())), _ => Ok(()) };
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => {
+            match fs::remove_dir(p) { Err(e) if matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists) => {} r => return gone(r, "rmdir") }
+            for e in fs::read_dir(p).says("scandir", &p.to_string_lossy())?.filter_map(Result::ok) { remove_at(&e.path())? }
+            gone(fs::remove_dir(p), "rmdir")
+        }
+        // A junction is a folder to Windows.
+        Ok(_) => gone(fs::remove_file(p).or_else(|e| fs::remove_dir(p).map_err(|_| e)), "unlink"),
+        Err(e) => gone(Err(e), "lstat"),
+    }
+}
 
 pub fn read_text(p: &str) -> R<String> { fs::metadata(p).and_then(|m| if m.is_dir() { Err(io::ErrorKind::IsADirectory.into()) } else { fs::read(p) }).map(text_of).map_err(|e| { let mut x = said(&e, "open", p); if x.is("EISDIR") { x.msg = "EISDIR: illegal operation on a directory, read".into() } x }) }
 

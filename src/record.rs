@@ -107,14 +107,17 @@ fn unwritten(skill: &str, path: &str, e: &Error) { ui::error(format!("Installed 
 /// `recordGlobalLock` and `recordGlobalWellKnownLock`. `say`: whether a lock that can't be written is said.
 pub fn global(cx: &Cx, s: &Source, found: &Resolved, skills: &[Skill], mode: Option<&str>, say: bool) {
     let path = locks::global_path(cx);
-    let refused = |name: &str, e: &Error| if say { unwritten(name, &path, e) };
+    let _ = global_or(cx, s, found, skills, mode, &|name, e| { if say { unwritten(name, &path, &e) } Ok(()) });
+}
+/// The same, `refused` told of each skill that can't be recorded; its error ends it.
+pub fn global_or(cx: &Cx, s: &Source, found: &Resolved, skills: &[Skill], mode: Option<&str>, refused: &dyn Fn(&str, Error) -> R<()>) -> R<()> {
     let list: Vec<&Skill> = skills.iter().collect();
     let repo = s.owner_repo();
     let mut l: Vec<(String, Obj)> = Vec::new();
     if let Some(roots) = &found.downloads {
         for (x, e) in list.iter().zip(downloaded(roots, &list)) {
             let Some(e) = e else { continue };
-            match hash(x, None) { Ok(h) => l.push((x.name.clone(), e.maybe("skillName", x.renamed_from.as_deref()).with("skillFolderHash", h).maybe("pluginName", x.plugin_name.as_deref()).maybe("installMode", mode))), Err(e) => refused(&x.name, &e) }
+            match hash(x, None) { Ok(h) => l.push((x.name.clone(), e.maybe("skillName", x.renamed_from.as_deref()).with("skillFolderHash", h).maybe("pluginName", x.plugin_name.as_deref()).maybe("installMode", mode))), Err(e) => refused(&x.name, e)? }
         }
     } else if skills.first().is_some_and(|x| x.site.is_some()) {
         for x in skills {
@@ -122,7 +125,7 @@ pub fn global(cx: &Cx, s: &Source, found: &Resolved, skills: &[Skill], mode: Opt
             l.push((x.name.clone(), obj! { "source" => wellknown::site_name(&s.url), "sourceType" => "well-known", "wellKnownDigest" => site.digest.as_str(), "sourceUrl" => site.url.as_str(), "skillFolderHash" => "", "sourceBaseUrl" => s.url.as_str() }.maybe("skillName", x.renamed_from.as_deref()).maybe("installMode", mode)));
         }
     } else {
-        if skills.is_empty() || (repo.is_none() && s.kind != Kind::Local) { return }
+        if skills.is_empty() || (repo.is_none() && s.kind != Kind::Local) { return Ok(()) }
         let tree = match (&found.blob, &repo) { (None, Some(r)) if s.kind == Kind::Github => source::tree(&cx.f, &crate::parse::github_host(&cx.env), r, s.git_ref.as_deref()), _ => None };
         for x in skills {
             let at = found.skill_path(x);
@@ -137,11 +140,12 @@ pub fn global(cx: &Cx, s: &Source, found: &Resolved, skills: &[Skill], mode: Opt
                 Ok(h) => l.push((x.name.clone(), obj! { "source" => lock_source(&s.url, repo.as_deref()).or_else(|| repo.clone()).unwrap_or_else(|| s.url.clone()), "sourceType" => s.kind.name(), "sourceUrl" => s.url.as_str() }
                     .maybe("ref", s.git_ref.as_deref()).maybe("commit", found.commit.as_deref()).maybe("skillPath", at.as_deref()).maybe("skillName", x.renamed_from.as_deref())
                     .with("skillFolderHash", h).maybe("pluginName", x.plugin_name.as_deref()).maybe("installMode", mode))),
-                Err(e) => refused(&x.name, &e),
+                Err(e) => refused(&x.name, e)?,
             }
         }
     }
-    if l.is_empty() { return }
+    if l.is_empty() { return Ok(()) }
     let names: Vec<String> = l.iter().map(|(n, _)| n.clone()).collect();
-    if let Err(e) = locks::add_global(cx, l) { for n in names { refused(&n, &e) } }
+    if let Err(e) = locks::add_global(cx, l) { for n in names { refused(&n, e.clone())? } }
+    Ok(())
 }

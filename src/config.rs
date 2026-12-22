@@ -26,6 +26,10 @@ pub fn global_only(key: &str) -> bool { GLOBAL_ONLY.contains(&key.split('.').nex
 pub enum Layer { Global, Local, File }
 impl Layer { pub fn name(self) -> &'static str { match self { Layer::Global => "global", Layer::Local => "local", Layer::File => "file" } } }
 
+/// Where settings are looked for.
+pub struct Places<'a> { pub files: bool, pub local: bool, pub global: bool, /** This file alone. */ pub path: Option<&'a str>, pub env: bool }
+impl Default for Places<'_> { fn default() -> Self { Places { files: true, local: true, global: true, path: None, env: true } } }
+
 /// What the settings come to, and where each came from.
 #[derive(Clone, Default)]
 pub struct Config { pub values: Obj, pub sources: Obj, origins: Vec<(String, &'static str)> }
@@ -64,7 +68,8 @@ impl Config {
     }
 
     /// `loadConfigLayers`. `say`: whether what is wrong with a file is printed.
-    pub fn load(cx: &Cx, no_files: bool, say: bool) -> R<Config> {
+    pub fn load(cx: &Cx, no_files: bool, say: bool) -> R<Config> { Self::load_from(cx, &Places { files: !no_files, ..Places::default() }, say) }
+    pub fn load_from(cx: &Cx, from: &Places, say: bool) -> R<Config> {
         let mut c = Config::default();
         let off = |v: Option<&str>| v.is_some_and(|v| matches!(crate::js::trim(v).to_lowercase().as_str(), "1" | "true"));
         let mut read = |path: &str, layer: Layer| -> R<()> {
@@ -74,28 +79,33 @@ impl Config {
             c.sources.set(layer.name(), path);
             Ok(())
         };
-        if !(no_files || off(cx.env.get("SKILLS_NO_CONFIG"))) {
-            if let Some(p) = cx.var("SKILLS_CONFIG") {
+        if from.files && !(from.env && off(cx.env.get("SKILLS_NO_CONFIG"))) {
+            if let Some(p) = from.path.map(String::from).or_else(|| cx.var("SKILLS_CONFIG").filter(|_| from.env)) {
                 let p = cx.at(&p);
                 if !exists(&p) { return Err(coded!(SKILLS_LOCAL_PATH_NOT_FOUND, "Local path does not exist: {p}")) }
                 read(&p, Layer::File)?;
             } else {
                 for (at, layer) in [(global_path(cx), Layer::Global), (local_path(cx), Layer::Local)] {
+                    if !(if layer == Layer::Global { from.global } else { from.local }) { continue }
                     let Some((p, both)) = find(&at) else { continue };
                     if let Some(w) = both.filter(|_| say) { ui::warn(&w) }
                     read(&p, layer)?;
                 }
             }
         }
-        let opted_out = |v: Option<&str>| v.is_some_and(|v| !v.is_empty() && !matches!(crate::js::trim(v).to_lowercase().as_str(), "0" | "false"));
-        if opted_out(cx.env.get("DISABLE_TELEMETRY")) || opted_out(cx.env.get("DO_NOT_TRACK")) { c.values.set("telemetry", false); c.from("telemetry", "env") }
-        match cx.env.get("INSTALL_INTERNAL_SKILLS") {
-            Some("1" | "true") => { c.values.set("includeInternal", true); c.from("includeInternal", "env") }
-            Some("0" | "false") => { c.values.set("includeInternal", false); c.from("includeInternal", "env") }
-            _ => {}
-        }
+        if from.env { c.env(cx) }
         c.values = TOP.iter().filter_map(|k| Some((k.to_string(), c.values.get(k)?.clone()))).collect();
         Ok(c)
+    }
+    /// `applyCuratedEnvOverrides`.
+    fn env(&mut self, cx: &Cx) {
+        let opted_out = |v: Option<&str>| v.is_some_and(|v| !v.is_empty() && !matches!(crate::js::trim(v).to_lowercase().as_str(), "0" | "false"));
+        if opted_out(cx.env.get("DISABLE_TELEMETRY")) || opted_out(cx.env.get("DO_NOT_TRACK")) { self.values.set("telemetry", false); self.from("telemetry", "env") }
+        match cx.env.get("INSTALL_INTERNAL_SKILLS") {
+            Some("1" | "true") => { self.values.set("includeInternal", true); self.from("includeInternal", "env") }
+            Some("0" | "false") => { self.values.set("includeInternal", false); self.from("includeInternal", "env") }
+            _ => {}
+        }
     }
 
     /// `applyRuntimeConfig`. `audit`: what `--audit` or `--bypass-audit` says.

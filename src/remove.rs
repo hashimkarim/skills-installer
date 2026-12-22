@@ -42,7 +42,13 @@ pub fn meant(asked: &[String], folders: &[String], locked: &Obj, by_source: bool
 }
 fn cancelled() -> Error { ui::cancel("Removal cancelled"); Error::exit(0) }
 fn fail(e: Error) -> Error { ui::error(ui::format_error(&e)); Error::exit(1) }
-fn no_agents() -> Error { coded!(SKILLS_NO_TARGET_AGENTS, "No allowed agents to target.").fix("Name agents that config.agents allows, or widen config.agents.include.") }
+pub fn no_agents() -> Error { coded!(SKILLS_NO_TARGET_AGENTS, "No allowed agents to target.").fix("Name agents that config.agents allows, or widen config.agents.include.") }
+
+/// `findUntrackedSkills`, and what is said of them.
+pub fn untracked(there: &[String], keys: &[String]) -> Option<Error> {
+    let loose: Vec<&str> = there.iter().filter(|f| !keys.iter().any(|k| folder_name(k) == folder_name(f))).map(String::as_str).collect();
+    (!loose.is_empty()).then(|| coded!(SKILLS_REMOVE_UNTRACKED_SKIPPED, "Skipped {} untracked skill(s) not recorded in the lock file: {}", loose.len(), loose.join(", ")).fix("Remove them by name, e.g. skills remove <name>"))
+}
 
 /// `removeCommand`.
 pub fn run(cx: &Cx, mut names: Vec<String>, mut o: Options, cfg: &Config) -> R<()> {
@@ -70,8 +76,7 @@ pub fn run(cx: &Cx, mut names: Vec<String>, mut o: Options, cfg: &Config) -> R<(
         if cfg.has_agent_rules() { targets::check(l, cfg).map_err(fail)? }
     }
     if o.all {
-        let loose: Vec<&str> = there.iter().filter(|f| !keys.iter().any(|k| folder_name(k) == folder_name(f))).map(String::as_str).collect();
-        if !loose.is_empty() { ui::warning(ui::format_error(&coded!(SKILLS_REMOVE_UNTRACKED_SKIPPED, "Skipped {} untracked skill(s) not recorded in the lock file: {}", loose.len(), loose.join(", ")).fix("Remove them by name, e.g. skills remove <name>"))) }
+        if let Some(w) = untracked(&there, &keys) { ui::warning(ui::format_error(&w)) }
     } else if !names.is_empty() {
         if selected.is_empty() { ui::error(ui::format_error(&coded!(SKILLS_NO_MATCHING_SKILLS, "No matching skills found for: {}", names.join(", ")))); return Ok(()) }
     } else {
@@ -131,7 +136,7 @@ pub fn scan(cx: &Cx, global: bool, warn: &mut dyn FnMut(String)) -> Vec<String> 
     out
 }
 /// `findGloballyTrackedSkills`: when the project is HOME itself, what only the global lock tracks.
-fn tracked_globally(cx: &Cx, selected: &[String]) -> R<Vec<String>> {
+pub fn tracked_globally(cx: &Cx, selected: &[String]) -> R<Vec<String>> {
     let (here, home) = (real(&canonical_root(&cx.cwd)), real(&canonical_root(&cx.home)));
     if here.is_none() || here != home { return Ok(vec![]) }
     let (local, global) = (locks::read_local(&cx.cwd)?, locks::read_global(cx)?);
@@ -161,7 +166,7 @@ fn clean(cx: &Cx, path: &str, canonical: &str, entry: Option<&Json>, check: bool
 
 /// What came of removing one skill. `kept_by`: the agents that still use the shared copy.
 #[derive(Clone, Debug, Default)]
-pub struct Removed { pub skill: String, pub error: Option<String>, pub source: String, pub source_type: String, pub source_name: Option<String>, pub kept_by: Vec<String> }
+pub struct Removed { pub skill: String, pub error: Option<String>, pub kept_by: Vec<String> }
 /// `removeInstalledSkills`. `strict`: a folder that can't be removed fails the skill rather than warns.
 pub fn remove(cx: &Cx, skills: &[String], to: &[&'static Agent], global: bool, keep_lock: bool, strict: bool, warn: &mut dyn FnMut(String)) -> R<Vec<Removed>> {
     let has_scope = |a: &Agent| !global || a.has_global();
@@ -189,11 +194,9 @@ pub fn remove(cx: &Cx, skills: &[String], to: &[&'static Agent], global: bool, k
             if !(shared && p == canonical) && std::fs::symlink_metadata(&p).is_ok() { kept_by.push(a.name.to_string()) }
         }
         if kept_by.is_empty() { place::remove(&canonical)? }
-        let lock = if global { locks::read_global(cx)? } else { locks::read_local(&cx.cwd)? };
-        let entry = locks::skills(&lock).get(name).cloned();
+        if global { locks::read_global(cx)?; } else { locks::read_local(&cx.cwd)?; }
         if keep_lock && kept_by.is_empty() { if global { locks::remove_global(cx, name)?; } else { locks::remove_local(&cx.cwd, name)?; } }
-        let text = |k: &str| entry.as_ref().and_then(|e| e.get(k)).and_then(Json::as_str).filter(|s| !s.is_empty()).map(String::from);
-        Ok(Removed { skill: name.clone(), error: None, source: text("source").unwrap_or("local".into()), source_type: text("sourceType").unwrap_or("local".into()), source_name: text("skillName"), kept_by })
+        Ok(Removed { skill: name.clone(), error: None, kept_by })
     };
     Ok(skills.iter().map(|n| one(n).unwrap_or_else(|e| Removed { skill: n.clone(), error: Some(e.msg), ..Removed::default() })).collect())
 }

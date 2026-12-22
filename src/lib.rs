@@ -1,8 +1,12 @@
-//! A Rust port of the skills CLI (vercel-labs/skills). What is ported, and
-//! what isn't yet, is in docs/parity.md.
+//! A Rust port of the skills CLI (vercel-labs/skills). What the npm package
+//! exports is here under Rust's spelling of its names ([`install_skills`] is
+//! `installSkills`); its `version` is [`MATCHES`], and its `diagnostics` are
+//! the codes in [`Error`]. How sameness is decided, and what differs, is in
+//! docs/parity.md.
 
 mod add;
 mod agents;
+mod api;
 mod archive;
 mod args;
 mod audit;
@@ -58,9 +62,11 @@ mod yaml;
 mod yaml_doc;
 mod yaml_write;
 
+pub use api::*;
 #[doc(hidden)]
 pub use cli::run as cli;
 pub use fs::{Error, R};
+pub use json::{Json, Map, Obj};
 pub use library::{add, add_from, list, list_from, update, Listed};
 pub use run::Env;
 

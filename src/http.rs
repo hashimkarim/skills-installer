@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::fs::text_of;
 
-pub struct Response { pub status: u16, headers: Vec<(String, String)>, pub body: Vec<u8>, /** Where the answer came from, after redirects. */ pub url: String }
+pub struct Response { pub status: u16, headers: Vec<(String, String)>, pub body: Vec<u8> }
 impl Response {
     pub fn ok(&self) -> bool { (200..300).contains(&self.status) }
     pub fn header(&self, name: &str) -> Option<&str> { self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()) }
@@ -53,7 +53,7 @@ pub fn get(url: &str, ask: &Ask) -> Result<Response, Failed> {
         }
         let headers = res.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
         let body = res.body_mut().with_config().limit(ask.max).read_to_vec().map_err(gone)?;
-        return Ok(Response { status, headers, body, url: at.to_string() });
+        return Ok(Response { status, headers, body });
     }
     Err(Failed::Unreachable)
 }
