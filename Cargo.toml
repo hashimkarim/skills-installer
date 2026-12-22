@@ -1,0 +1,34 @@
+[package]
+name = "skillport"
+description = "A Rust port of the skills CLI: install agent skills with no Node."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+flate2 = "1"
+getrandom = "0.3"
+regex = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+url = "2"
+yaml-rust2 = { version = "0.10", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Junctions, as the skills CLI makes: links that need no admin rights.
+junction = "1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
