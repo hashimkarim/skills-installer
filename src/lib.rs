@@ -24,6 +24,7 @@ mod run;
 mod source;
 mod ui;
 mod yaml;
+mod yaml_write;
 
 pub use fs::{Error, R};
 pub use ops::{add, add_from, list, list_from, update, Listed};

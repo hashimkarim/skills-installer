@@ -13,8 +13,9 @@ const opts = { skip: process.env.SKILL_STACK_E2E !== "1" && "set SKILL_STACK_E2E
 async function answers(cases: unknown, body: string, extra: NodeJS.ProcessEnv = {}) {
   const chunks = join(await realPackage(), "dist", "_chunks"), dir = temp("ask"), h = home([]);
   writeFileSync(join(dir, "cases.json"), JSON.stringify(cases));
-  writeFileSync(join(dir, "ask.mjs"), `import { readFileSync } from "node:fs"; import { pathToFileURL } from "node:url";
-const chunk = (n) => import(pathToFileURL(${JSON.stringify(chunks)} + "/" + n + ".mjs").href);
+  writeFileSync(join(dir, "ask.mjs"), `import { readFileSync } from "node:fs"; import { pathToFileURL } from "node:url"; import { createRequire } from "node:module"; import { join } from "node:path";
+const chunks = ${JSON.stringify(chunks)};
+const chunk = (n) => import(pathToFileURL(chunks + "/" + n + ".mjs").href);
 const cases = JSON.parse(readFileSync("cases.json", "utf8"));
 ${body}`);
   return JSON.parse(ok(await exec(process.execPath, ["ask.mjs"], dir, envOf(h, extra))));
@@ -42,3 +43,7 @@ golden("globs", `
 const { splitExcludePatterns } = await chunk("discovery"), { posix } = await import("node:path");
 const names = cases.find(([kind]) => kind === "names")[1];
 console.log(JSON.stringify(cases.map(([kind, v]) => kind === "names" ? v : kind === "split" ? splitExcludePatterns(v) : names.filter((n) => posix.matchesGlob(n, v)))));`);
+
+golden("yaml", `
+const { setFrontmatterName } = await chunk("frontmatter"), { stringify } = createRequire(join(chunks, "x.js"))("yaml");
+console.log(JSON.stringify(cases.map((c) => c?.[0] === "name" && c.length === 3 ? setFrontmatterName(c[1], c[2]) : stringify(c))));`);
