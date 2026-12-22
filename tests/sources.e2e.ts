@@ -152,7 +152,7 @@ const p = (id: string, name: string, description?: string | null) => ({ id, name
 const dir = (id: string, file: string) => ({ [`/v1/ai/plugins/${id}`]: { id, version_id: `${id}-1`, url: `https://notion-files.example.com/${file}` } });
 const full = { ...answers([p("b", "Beta Pack", "All of beta"), p("a", "Alpha", null), p("c", " ")]), ...dir("a", "a.zip"), ...dir("b", "b.zip"), [`/v1/ai/skills/${PAGE.replace(/(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-")}`]: { id: "s", version_id: "1", url: "https://notion-files.example.com/s.zip" } };
 before(() => site("notion-files.example.com", { "/a.zip": zip([{ path: "skills/one/SKILL.md", data: Buffer.from(skillMd("one")) }]), "/b.zip": zip([{ path: "b/two/SKILL.md", data: Buffer.from(skillMd("two")) }, { path: "b/three/SKILL.md", data: Buffer.from(skillMd("three")) }]), "/s.zip": zip([{ path: "SKILL.md", data: Buffer.from(skillMd("page")) }]), "/none.zip": zip([{ path: "x", data: Buffer.from("x") }]) }));
-const case_ = (name: string, args: string[], said: Record<string, unknown> | string) => test(`${args.join(" ")} ${name}`, opts, async () => { for (const project of [false, true]) { const h0 = home([]); await same(project ? args : [...args, "-g"], { either: true, leaves: false, project, env: { ...web.env, PATH: `${join(h0, "bin")}${delimiter}${process.env.PATH}` }, prepare: ((first) => (h: string) => { ntn(said)(h); if (first) { first = false; mkdirSync(join(h0, "bin")); writeFileSync(join(h0, "bin/ntn"), `#!/bin/sh\nexec "$HOME/bin/ntn" "$@"\n`); chmodSync(join(h0, "bin/ntn"), 0o755); } })(true) }); } });
+const case_ = (name: string, args: string[], said: Record<string, unknown> | string, env: NodeJS.ProcessEnv = {}) => test(`${args.join(" ")} ${name}`, opts, async () => { for (const project of [false, true]) { const h0 = home([]); await same(project ? args : [...args, "-g"], { either: true, leaves: false, project, env: { ...web.env, ...env, PATH: `${join(h0, "bin")}${delimiter}${process.env.PATH}` }, prepare: ((first) => (h: string) => { ntn(said)(h); if (first) { first = false; mkdirSync(join(h0, "bin")); writeFileSync(join(h0, "bin/ntn"), `#!/bin/sh\nexec "$HOME/bin/ntn" "$@"\n`); chmodSync(join(h0, "bin/ntn"), 0o755); } })(true) }); } });
 case_("", add("notion"), full);
 case_("", ["add", "Notion", "-l"], full);
 case_("", add("notion", "-s", "beta-pack"), full);
@@ -169,6 +169,7 @@ case_("not signed in", add("notion"), "echo 'Not logged in' >&2; exit 1");
 case_("that says something else", add("notion"), "echo nonsense");
 case_("with a broken list", add("notion"), { "/v1/ai/plugins": { results: [{ id: "a" }], has_more: false, next_cursor: null } });
 test("add notion with no ntn", opts, () => same(add("notion", "-g"), { either: true, leaves: false, env: web.env }));
+case_("told what it runs", ["add", "notion", "-l"], full, { SKILLS_DEBUG: "1" });
 test("notion skills, then update", opts, async () => {
   const seed = home(AGENTS); ntn(full)(seed);
   const env = { ...web.env, PATH: `${join(seed, "bin")}${delimiter}${process.env.PATH}` };

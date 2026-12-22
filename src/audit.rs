@@ -45,7 +45,7 @@ pub fn fetch(cx: &Cx, source: &str, slugs: &[String]) -> Option<Json> {
     let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("source", source).append_pair("skills", &list.join(",")).finish();
     let mut data = ask(&format!("{LIST}?{query}")).filter(Json::truthy)?;
     let odd: Vec<String> = list.into_iter().filter(|s| data.get(s).and_then(Json::as_obj).is_some_and(|o| o.iter().any(|(_, a)| flagged(a)))).collect();
-    let more = crate::ui::each(&odd, |s| ask(&format!("{DETAIL}/{}/{}", encode_uri(source), encode_uri(s))));
+    let more = crate::ui::each_of(cx.asks(), &odd, |s| ask(&format!("{DETAIL}/{}/{}", encode_uri(source), encode_uri(s))));
     for (slug, d) in odd.iter().zip(more) {
         for a in d.as_ref().and_then(|d| d.get("audits")).and_then(Json::as_arr).unwrap_or(&[]) {
             let Some((key, ..)) = PROVIDERS.iter().find(|p| Some(p.3) == text(a, "slug")) else { continue };

@@ -190,7 +190,7 @@ pub fn pin(cx: &Cx, names: &[String]) -> R<usize> {
     let mut at: Vec<(String, String)> = Vec::new();
     installed::list(cx, Some(false), None, &mut |dir, name| for k in [folder_name(&basename(dir)), folder_name(&installed::name_of(dir, name))] { if !at.iter().any(|(a, d)| *a == k && d == dir) { at.push((k, dir.into())) } });
     let groups = grouped(&l, |x| lineage::key(&x.entry));
-    let pins = ui::each(&groups, |(_, g)| {
+    let pins = ui::each_of(cx.fetches(), &groups, |(_, g)| {
         let mut out: Vec<(String, Json, String)> = Vec::new();
         let first = &g[0].entry;
         let Some(c) = lineage::clone_url(first).and_then(|u| source::checkout(&cx.f, &lineage::repo(first, &u), cx.submodules, &cx.env).ok()) else { return out };
@@ -298,7 +298,7 @@ impl Run<'_> {
         }
         fetching(groups.len());
         let cx = self.cx;
-        let said = ui::each(groups, |(url, items)| site_changes(cx, url, items, &by_page.iter().filter(|(p, _)| *p == page(url)).map(|(_, n)| n.as_str()).collect::<Vec<_>>(), &by_file));
+        let said = ui::each_of(cx.fetches(), groups, |(url, items)| site_changes(cx, url, items, &by_page.iter().filter(|(p, _)| *p == page(url)).map(|(_, n)| n.as_str()).collect::<Vec<_>>(), &by_file));
         let mut changed = false;
         let mut todo: Vec<(&String, Vec<&One>)> = Vec::new();
         for ((url, items), r) in groups.iter().zip(said) {
@@ -613,11 +613,12 @@ impl Run<'_> {
         let key = |e: &Json| if o.discover { lineage::key(e) } else { format!("{}\n{}", if global { text(e, "source").unwrap_or("") } else { lineage::address(e) }, text(e, "ref").unwrap_or("")) };
         let groups: Vec<Group> = grouped(&gits, |x| key(&x.entry)).into_iter().map(|(k, items)| Group { locked: lock.iter().filter(|(_, e)| key(e) == k).map(|(n, _)| n.clone()).collect(), clone: if global { None } else { lineage::clone_url(&items[0].entry) }, items }).collect();
         let me = &*self;
-        let same: Vec<bool> = if !global && !o.discover { ui::each(&groups, |g| me.unchanged(g, lock, &on_disk)) } else { vec![false; groups.len()] };
+        let same: Vec<bool> = if !global && !o.discover { ui::each_of(cx.asks(), &groups, |g| me.unchanged(g, lock, &on_disk)) } else { vec![false; groups.len()] };
         fetching(if global { groups.len() } else { groups.iter().zip(&same).filter(|(g, s)| g.clone.is_some() && !**s).count() });
         let paths = |g: &Group| -> Vec<String> { g.locked.iter().filter_map(|n| text(lock.get(n)?, "skillPath").map(String::from)).collect() };
         let jobs: Vec<(&Group, bool)> = groups.iter().zip(same).collect();
-        let looks = ui::each(&jobs, |(g, same)| {
+        let only_asks = global && !o.discover && groups.iter().all(|g| text(&g.items[0].entry, "sourceType") == Some("github"));
+        let looks = ui::each_of(if only_asks { cx.asks() } else { cx.fetches() }, &jobs, |(g, same)| {
             if global { return me.look_globally(&g.items[0].entry, &paths(g)) }
             if *same { return Look::Same }
             let Some(url) = &g.clone else { return Look::NoUrl };

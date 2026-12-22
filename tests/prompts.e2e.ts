@@ -3,10 +3,10 @@
 // left at the end. Opt-in: see parity.e2e.ts. Needs python3, for a terminal.
 import { strict as assert } from "node:assert";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { before, describe, test } from "node:test";
 import { AGENTS, from, lay, opts as slow } from "./both.ts";
-import { BIN, envOf, exec, type Files, home, Hub, ok, realPackage, said, skillMd, snapshot, write } from "./lib.ts";
+import { BIN, envOf, exec, type Files, home, Hub, ok, realPackage, said, skillMd, snapshot, temp, write, zip } from "./lib.ts";
 import { Net } from "./net.ts";
 import { Screen } from "./screen.ts";
 
@@ -62,6 +62,20 @@ before(async () => {
   web.hosts["www.skills.sh"] = (url) => (url.pathname === "/tele/audit" ? { body: Object.fromEntries(url.searchParams.get("skills")!.split(",").map((s) => [s, { ath: { risk: "safe" }, socket: { alerts: 1, risk: "low" }, snyk: { risk: s === "lone" || s === "m" ? "high" : "low" } }])) } : undefined);
 });
 const seeds: Record<string, string> = {};
+/** A website that lists its skills. */
+const listed = ["one", "two", "three"];
+web.hosts["site.example.com"] = (url) => {
+  const at = "/.well-known/skills/", name = url.pathname.slice(at.length).split("/")[0];
+  if (url.pathname === `${at}index.json`) return { body: { skills: listed.map((n) => ({ name: n, description: n === "two" ? long : `About ${n}`, files: ["SKILL.md"] })) } };
+  return listed.includes(name) && url.pathname.endsWith("SKILL.md") ? { body: mdOf(name) } : undefined;
+};
+const mdOf = (n: string) => (n === "two" ? `---\nname: two\ndescription: ${long}\n---\nx\n` : skillMd(n));
+/** Notion's own `ntn`, saying what is in the files beside it. */
+const NTN = temp("ntn");
+write(NTN, { ntn: { run: `#!/bin/sh\ncat "$(dirname "$0")/$(printf %s "$2" | tr / _)"\n` },
+  "_v1_ai_plugins": JSON.stringify({ results: [["b", "Beta Pack", "All of beta"], ["a", "Alpha", null], ["l", "Long", long]].map(([id, name, description]) => ({ id, name, version_id: `${id}-1`, description })), has_more: false, next_cursor: null }), "_v1_users_me": JSON.stringify({ bot: { workspace_name: "Acme" } }),
+  ...Object.fromEntries(["a", "b", "l"].map((id) => [`_v1_ai_plugins_${id}`, JSON.stringify({ id, version_id: `${id}-1`, url: `https://notion-files.example.com/${id}.zip` })])) });
+web.hosts["notion-files.example.com"] = (url) => ({ body: zip([{ path: `skills/${url.pathname[1]}1/SKILL.md`, data: Buffer.from(skillMd(`${url.pathname[1]}1`)) }, { path: `skills/${url.pathname[1]}2/SKILL.md`, data: Buffer.from(skillMd(`${url.pathname[1]}2`)) }]) });
 /** Nobody is asked about find-skills. */
 const settled = (h: string) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true } }) });
 const AGENTS_Q = "Which agents", SCOPE = "Installation scope", MODE = "Installation method", GO = "Proceed", FIND = "find-skills";
@@ -99,6 +113,12 @@ describe("add", { concurrency: 6 }, () => {
   ask("over one that is there", ["add", "o/pack", "-g", "-a", "codex", "-s", "one"], [[GO, ENTER]], { prepare: (h) => { settled(h); write(h, { ".agents/skills/one/SKILL.md": "mine" }); } });
   ask("with audits", ["add", "o/lone", "-g", "-a", "codex", "--audit"], [[GO, ENTER]], { prepare: settled });
   ask("with audits, in the project", ["add", "o/pack", "--audit"], [["Select skills", SPACE], ["", ENTER], ...usual], { prepare: settled });
+  ask("some of a website's", ["add", "https://site.example.com", "-a", "codex"], [["Select skills", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [SCOPE, ENTER], [GO, ENTER]], { prepare: settled, leaves: /skills\/two/ });
+  ask("escape at a website's", ["add", "https://site.example.com"], [["Select skills", "t"], ["", ESC]], { prepare: settled });
+  const notion = { env: { PATH: `${NTN}${delimiter}${process.env.PATH}` }, prepare: settled };
+  ask("one of the packs", ["add", "notion", "-g", "-a", "codex"], [["Select Notion packs", SPACE], ["", ENTER], [GO, ENTER]], { ...notion, leaves: /skills\/a1/ });
+  ask("two packs", ["add", "notion", "-g", "-a", "codex", "--copy"], [["Select Notion packs", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], notion);
+  ask("none of the packs, then escape", ["add", "notion"], [["Select Notion packs", ENTER], ["", ESC]], notion);
   ask("in an Eve project", ["add", "o/lone"], [["", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x", "proj/agent/subagents/helper/x": "x", "proj/agent/subagents/other/x": "x" }); } });
   ask("no to the Eve project", ["add", "o/lone"], [["", "n"], ...usual], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x" }); } });
   ask("with agents ruled out by the settings", ["add", "o/lone"], usual, { prepare: (h) => { settled(h); write(h, { "proj/skills.config.yaml": "agents:\n  exclude: [codex, cursor, windsurf]\n" }); } });

@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::{IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,24 +78,28 @@ fn parts<T>(f: impl FnOnce() -> T) -> (T, Vec<(bool, String)>, i32) {
     let said = KEPT.with(|k| k.replace(was)).unwrap_or_default();
     (r, said, EXIT.with(|e| e.replace(code)))
 }
-/// `Promise.all(list.map(…))`, a few at a time. What each prints comes out in the list's order.
-pub fn each<T: Sync, U: Send>(list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
+/// `Promise.all(list.map(…))`, a few at a time.
+pub fn each<T: Sync, U: Send>(list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> { each_of(16, list, ask) }
+/// `mapConcurrent`: at most `most` at a time. What each prints comes out in the list's order.
+pub fn each_of<T: Sync, U: Send>(most: usize, list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
     if let [one] = list { return vec![ask(one)] }
     let (quiet, aside, hears) = (quiet(), ASIDE.with(Cell::get), HEARS.with(|h| h.borrow().clone()));
     let hears = &hears;
-    let mut out = Vec::with_capacity(list.len());
-    for part in list.chunks(16) {
-        std::thread::scope(|s| {
-            let jobs: Vec<_> = part.iter().map(|x| s.spawn(|| { QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); HEARS.with(|h| h.replace(hears.clone())); parts(|| ask(x)) })).collect();
-            for j in jobs {
-                let (r, said, code) = j.join().expect("no panic");
-                for (to_err, t) in said { if to_err { err(&t) } else { self::out(&t) } }
-                if code != 0 { fail() }
-                out.push(r);
-            }
-        });
-    }
-    out
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); HEARS.with(|h| h.replace(hears.clone()));
+        std::iter::from_fn(|| { let i = next.fetch_add(1, Ordering::Relaxed); let x = list.get(i)?; Some((i, parts(|| ask(x)))) }).collect::<Vec<_>>()
+    };
+    let mut done: Vec<_> = std::thread::scope(|s| {
+        let jobs: Vec<_> = (0..most.min(list.len())).map(|_| s.spawn(worker)).collect();
+        jobs.into_iter().flat_map(|j| j.join().expect("no panic")).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, (r, said, code))| {
+        for (to_err, t) in said { if to_err { err(&t) } else { self::out(&t) } }
+        if code != 0 { fail() }
+        r
+    }).collect()
 }
 
 fn kept(to_err: bool, s: &str) -> bool { KEPT.with(|k| k.borrow_mut().as_mut().map(|b| b.push((to_err, s.into()))).is_some()) }

@@ -45,7 +45,7 @@ pub fn fetch_all(cx: &Cx, asks: &[Ask]) -> Vec<Fetched> {
     let done = std::sync::atomic::AtomicUsize::new(0);
     let out = {
         let words = &sp;
-        ui::each(asks, |a| {
+        ui::each_of(cx.fetches(), asks, |a| {
             let mine = key(a).and_then(|k| clones.iter().find(|(c, _)| *c == k));
             // Every skill of the repo may be wanted, so the shared clone holds all of it.
             let whole = Source { subpath: None, ..a.source.clone() };

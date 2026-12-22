@@ -63,6 +63,11 @@ impl Cx {
     /// The source under the name GitHub gives the repo now.
     pub fn canonical(&self, s: Source) -> Source { match self.repo(&s).and_then(|r| r.full_name) { Some(n) => s.renamed(&n), None => s } }
 
+    /// How many sources are fetched at once (`fetchConcurrency`), and how many addresses are asked (`httpConcurrency`).
+    pub fn fetches(&self) -> usize { self.at_once(4) }
+    pub fn asks(&self) -> usize { self.at_once(10) }
+    fn at_once(&self, usual: usize) -> usize { self.env.get("SKILLS_CLONE_CONCURRENCY").and_then(crate::js::parse_int).and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(usual) }
+
     /// `INSTALL_INTERNAL_SKILLS`.
     pub fn internal(&self) -> bool { matches!(self.env.get("INSTALL_INTERNAL_SKILLS"), Some("1" | "true")) }
 
