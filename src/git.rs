@@ -11,7 +11,7 @@ use crate::parse::is_github_host;
 use crate::path::{is_absolute, resolve, SEP, WIN};
 use crate::run::{run, Env, NoRun, Ran};
 use crate::source::Scratch;
-use crate::{bail, join, pat, re};
+use crate::{coded, join, pat, re};
 
 const NULL: &str = if WIN { "\\\\.\\nul" } else { "/dev/null" };
 const NETWORK: &str = "https:http:ssh:git";
@@ -151,7 +151,7 @@ fn auth_failure(m: &str) -> bool { re!(r"Authentication failed|could not read Us
 
 /// `assertSafeGitArg`: nothing git could read as an option.
 fn safe_arg(v: &str, what: &str, url: &str) -> R<()> {
-    if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') { bail!("Failed to clone {url}: Refusing unsafe git {what}") }
+    if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') { return Err(coded!(SKILLS_GIT_CLONE_FAILED, "Failed to clone {url}: Refusing unsafe git {what}")) }
     Ok(())
 }
 
@@ -299,10 +299,10 @@ impl Cloner<'_> {
             if git.clone_sha(url, dir, sha).is_ok() { self.submodules(dir, url, &[]); return Ok(()) }
         }
         if said.contains(TIMED_OUT) {
-            bail!("Clone timed out after {}s. Common causes:\n  - Large repository: raise the timeout with SKILLS_CLONE_TIMEOUT_MS=600000 (10m)\n  - Slow network: retry, or clone manually and pass the local path to 'skills add'\n  - Private repo without credentials: ensure auth is configured\n      - For SSH: ssh-add -l (to check loaded keys)\n      - For HTTPS: gh auth status (if using GitHub CLI)", (self.limit.as_millis() as f64 / 1000.0).round())
+            return Err(coded!(SKILLS_GIT_CLONE_TIMEOUT, "Clone timed out after {}s. Common causes:\n  - Large repository: raise the timeout with SKILLS_CLONE_TIMEOUT_MS=600000 (10m)\n  - Slow network: retry, or clone manually and pass the local path to 'skills add'\n  - Private repo without credentials: ensure auth is configured\n      - For SSH: ssh-add -l (to check loaded keys)\n      - For HTTPS: gh auth status (if using GitHub CLI)", (self.limit.as_millis() as f64 / 1000.0).round()))
         }
         let repo = hub(url, self.env);
-        if !auth_failure(&said) { bail!("Failed to clone {url}: {}", said.trim_end()) }
+        if !auth_failure(&said) { return Err(coded!(SKILLS_GIT_CLONE_FAILED, "Failed to clone {url}: {}", said.trim_end())) }
         if let Some(repo) = &repo && url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && is_github_host(&crate::parse::host_of(&u), self.env)) {
             Self::emptied(dir);
             if gh_clone(repo, dir, git_ref, &self.base, self.limit) { self.submodules(dir, url, &[]); return Ok(()) }
@@ -317,9 +317,9 @@ impl Cloner<'_> {
         }
         let host = repo.as_ref().map_or("github.com", |r| r.host.as_str());
         match &repo {
-            Some(r) if sso(&said) => bail!("GitHub blocked HTTPS access to {url} because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: npx skills add {}\n  - Verify access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh),
-            Some(r) => bail!("Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: npx skills add {}\n  - Check access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh),
-            None => bail!("Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@github.com'\n  - For HTTPS: Run 'gh auth login' or configure git credentials"),
+            Some(r) if sso(&said) => return Err(coded!(SKILLS_GIT_SAML_SSO_BLOCKED, "GitHub blocked HTTPS access to {url} because the organization enforces SAML SSO.\n  skills tried your existing git credentials and available fallbacks, but none succeeded.\n  - Re-authorize your GitHub credentials/app for that org's SSO policy\n  - Or rerun with SSH: npx skills add {}\n  - Verify access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh)),
+            Some(r) => return Err(coded!(SKILLS_GIT_AUTH_FAILED, "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - Retry with SSH: npx skills add {}\n  - Check access with: gh auth status -h {host} or ssh -T git@{host}", r.ssh)),
+            None => return Err(coded!(SKILLS_GIT_AUTH_FAILED, "Could not access {url}.\n  - Check the repository URL. The repository may have been renamed or deleted.\n  - For private repos, ensure you have access\n  - For SSH: Check your keys with 'ssh -T git@github.com'\n  - For HTTPS: Run 'gh auth login' or configure git credentials")),
         }
     }
 }
@@ -327,7 +327,7 @@ impl Cloner<'_> {
 /// `cloneRepo`: `url` at a branch, a tag or a full commit, in a new temp
 /// folder. `sub`: the only folder that is needed.
 pub fn clone(url: &str, git_ref: Option<&str>, sub: Option<&str>, submodules: Submodules, env: &Env) -> R<Scratch> {
-    if re!(r"(?i)^ext::").is_match(url) { bail!("Unsupported Git transport: ext") }
+    if re!(r"(?i)^ext::").is_match(url) { return Err(coded!(SKILLS_UNSUPPORTED_GIT_TRANSPORT, "Unsupported Git transport: ext")) }
     safe_arg(url, "URL", url)?;
     if let Some(r) = git_ref { safe_arg(r, "ref", url)? }
     let scratch = Scratch::new()?;

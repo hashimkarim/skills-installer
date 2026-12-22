@@ -71,7 +71,7 @@ pub fn host_of(u: &url::Url) -> String { let h = u.host_str().unwrap_or(""); u.p
 
 /// `sanitizeSubpath`.
 fn subpath_ok(p: String) -> R<String> {
-    if p.replace('\\', "/").split('/').any(|s| s == "..") { bail!("Unsafe subpath: \"{p}\" contains path traversal segments. Subpaths must not contain \"..\" components.") }
+    if p.replace('\\', "/").split('/').any(|s| s == "..") { return Err(crate::coded!(SKILLS_UNSAFE_SUBPATH, "Unsafe subpath: \"{p}\" contains path traversal segments. Subpaths must not contain \"..\" components.")) }
     Ok(p)
 }
 

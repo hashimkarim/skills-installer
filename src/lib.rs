@@ -2,11 +2,13 @@
 //! what isn't yet, is in docs/parity.md.
 
 mod agents;
+mod args;
 mod blob;
 mod discover;
 mod fetch;
 mod fs;
 mod git;
+mod glob;
 mod http;
 mod js;
 mod json;
@@ -20,6 +22,7 @@ mod place;
 mod resolve;
 mod run;
 mod source;
+mod ui;
 mod yaml;
 
 pub use fs::{Error, R};

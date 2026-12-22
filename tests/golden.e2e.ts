@@ -37,3 +37,8 @@ console.log(JSON.stringify(cases.map(([text, host]) => {
   if (host) process.env.GH_HOST = host; else delete process.env.GH_HOST;
   try { const { type, url, ref, subpath, skillFilter } = parseAddSource(text); return [type, type === "local" ? "" : url, ref ?? "", subpath ?? "", skillFilter ?? ""]; } catch (e) { return e.message; }
 })));`);
+
+golden("globs", `
+const { splitExcludePatterns } = await chunk("discovery"), { posix } = await import("node:path");
+const names = cases.find(([kind]) => kind === "names")[1];
+console.log(JSON.stringify(cases.map(([kind, v]) => kind === "names" ? v : kind === "split" ? splitExcludePatterns(v) : names.filter((n) => posix.matchesGlob(n, v)))));`);

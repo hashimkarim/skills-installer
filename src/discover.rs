@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::fs::{real, R};
 use crate::json::{Json, Obj};
 use crate::path::{basename, normalize, relative, resolve};
-use crate::{bail, join};
+use crate::join;
 
 use crate::{agents, yaml};
 
@@ -224,7 +224,7 @@ pub struct Options { pub full_depth: bool, pub include_internal: bool }
 
 /// `discoverSkills(top, subpath)`: only what is under `subpath`, when there is one.
 pub fn discover(top: &str, subpath: Option<&str>, opts: &Options) -> R<Vec<Skill>> {
-    if let Some(p) = subpath && !contained(top, &join!(top, p)) { bail!("Invalid subpath: \"{p}\" resolves outside the repository directory. Subpath must not contain \"..\" segments that escape the base path.") }
+    if let Some(p) = subpath && !contained(top, &join!(top, p)) { return Err(crate::coded!(SKILLS_SUBPATH_OUTSIDE_REPO, "Invalid subpath: \"{p}\" resolves outside the repository directory. Subpath must not contain \"..\" segments that escape the base path.")) }
     let at = subpath.map_or_else(|| top.to_string(), |p| join!(top, p));
     let base = at.as_str();
     let real_base = real(top);

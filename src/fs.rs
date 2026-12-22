@@ -7,13 +7,26 @@ use std::io;
 
 use crate::path::{dirname, WIN};
 
-/// Why something couldn't be done, in words; `code` is the system's (`EXDEV`), when it came from there.
+/// Why something couldn't be done, in words. `code` is the tool's name for it (`SKILLS_…`) or the system's
+/// (`EXDEV`), when it has one; `fix` is what to do about it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Error { pub code: &'static str, pub msg: String }
+pub struct Error { pub code: &'static str, pub msg: String, pub fix: String }
 pub type R<T> = Result<T, Error>;
-impl From<String> for Error { fn from(msg: String) -> Self { Error { code: "", msg } } }
+impl Error {
+    pub(crate) fn new(code: &'static str, msg: impl Into<String>) -> Self { Error { code, msg: msg.into(), fix: String::new() } }
+    pub(crate) fn fix(mut self, fix: impl Into<String>) -> Self { self.fix = fix.into(); self }
+    pub(crate) fn is(&self, code: &str) -> bool { self.code == code }
+    /// The end of a command that has already said why, with this exit code.
+    pub(crate) fn exit(code: i32) -> Self { Error::new(if code == 0 { "EXIT0" } else { "EXIT1" }, "") }
+    /// The exit code a command ends with, when it said the rest itself.
+    pub fn exits(&self) -> Option<i32> { match self.code { "EXIT0" => Some(0), "EXIT1" => Some(1), _ => None } }
+}
+impl From<String> for Error { fn from(msg: String) -> Self { Error::new("", msg) } }
 impl From<&str> for Error { fn from(msg: &str) -> Self { msg.to_string().into() } }
 impl std::fmt::Display for Error { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.msg) } }
+/// `throw diagnostics.SKILLS_…`: the tool's name for an error, then its words.
+#[macro_export]
+macro_rules! coded { ($code:ident, $($t:tt)*) => { $crate::fs::Error::new(stringify!($code), format!($($t)*)) } }
 /// `throw new Error(…)`.
 #[macro_export]
 macro_rules! bail { ($($t:tt)*) => { return Err(format!($($t)*).into()) } }
@@ -53,7 +66,7 @@ pub fn named(e: &io::Error) -> (&'static str, &'static str) {
 fn err(e: &io::Error, call: &str, p: &str) -> Error {
     let (code, words) = named(e);
     let at = if p.is_empty() { String::new() } else { format!(" '{p}'") };
-    Error { code, msg: format!("{code}: {words}, {call}{at}") }
+    Error::new(code, format!("{code}: {words}, {call}{at}"))
 }
 trait Says<T> { fn says(self, call: &str, p: &str) -> R<T>; }
 impl<T> Says<T> for io::Result<T> { fn says(self, call: &str, p: &str) -> R<T> { self.map_err(|e| err(&e, call, p)) } }
