@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { gzipSync } from "node:zlib";
+import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 
 export const ROOT = resolve(import.meta.dirname, "..");
 /** The binary under test. */
@@ -101,7 +101,7 @@ export class Hub {
   use(h: string, ...at: string[]) { writeFileSync(join(h, ".gitconfig"), `[url "${pathToFileURL(this.dir)}/"]\n${(at.length ? at : ["https://github.com/"]).map((a) => `\tinsteadOf = ${a}\n`).join("")}[protocol "file"]\n\tallow = always\n`); }
 }
 
-/** Every path under `dir` with its mode, link target or content hash; a lock is shown whole, its times blanked. `skip`: paths left out. */
+/** Every path under `dir` with its mode, link target or content hash; a lock is shown whole, its times blanked and `dir` named HOME. `skip`: paths left out. */
 export function snapshot(dir: string, skip: string[] = []): string[] {
   const out: string[] = [];
   const walk = (d: string) => {
@@ -111,7 +111,7 @@ export function snapshot(dir: string, skip: string[] = []): string[] {
       const st = lstatSync(p), mode = (st.mode & 0o777).toString(8);
       if (st.isSymbolicLink()) out.push(`${rel} -> ${readlinkSync(p)}`);
       else if (st.isDirectory()) { out.push(`${rel}/`); walk(p); }
-      else if (/lock\.json$/.test(name)) out.push(`${rel} ${mode}\n${readFileSync(p, "utf8").replace(/"(installedAt|updatedAt)": "[^"]+"/g, '"$1": "T"')}`);
+      else if (/lock\.json$/.test(name)) out.push(`${rel} ${mode}\n${readFileSync(p, "utf8").replace(/"(installedAt|updatedAt)": "[^"]+"/g, '"$1": "T"').replaceAll(dir, "HOME")}`);
       else out.push(`${rel} ${mode} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
     }
   };
@@ -121,8 +121,8 @@ export function snapshot(dir: string, skip: string[] = []): string[] {
 
 export type Entry = { path: string; data?: Buffer; mode?: number; link?: string; dir?: boolean };
 
-/** A gzipped ustar archive, every entry under `top/`. */
-export function tarball(top: string, entries: Entry[]): Buffer {
+/** A ustar archive, gzipped unless told not to, every entry under `top/`. */
+export function tarball(top: string, entries: Entry[], gzip = true): Buffer {
   const blocks: Buffer[] = [];
   const header = (name: string, size: number, mode: number, type: string, link = "") => {
     assert.ok(Buffer.byteLength(name) <= 100, `tar name too long for this writer: ${name}`);
@@ -151,7 +151,26 @@ export function tarball(top: string, entries: Entry[]): Buffer {
     }
   }
   blocks.push(Buffer.alloc(1024));
-  return gzipSync(Buffer.concat(blocks));
+  const tar = Buffer.concat(blocks);
+  return gzip ? gzipSync(tar) : tar;
+}
+/** A zip archive. `store`: not compressed. */
+export function zip(entries: Entry[], { store = false } = {}): Buffer {
+  const files: Buffer[] = [], list: Buffer[] = [];
+  let at = 0;
+  for (const { path, data = Buffer.alloc(0), mode = 0o644 } of entries) {
+    const name = Buffer.from(path), body = store ? data : deflateRawSync(data), common = Buffer.alloc(26);
+    common.writeUInt16LE(20, 0); common.writeUInt16LE(store ? 0 : 8, 4); common.writeUInt32LE(0x5b210000, 6);
+    common.writeUInt32LE(crc32(data), 10); common.writeUInt32LE(body.length, 14); common.writeUInt32LE(data.length, 18); common.writeUInt16LE(name.length, 22);
+    files.push(Buffer.from("PK\u0003\u0004"), common, name, body);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE((((mode & 0o170000) || 0o100000) | (mode & 0o7777)) * 0x10000, 6); tail.writeUInt32LE(at, 10);
+    list.push(Buffer.from("PK\u0001\u0002"), Buffer.from([20, 3]), common, tail, name);
+    at += 30 + name.length + body.length;
+  }
+  const size = Buffer.concat(list).length, end = Buffer.alloc(18);
+  end.writeUInt16LE(entries.length, 4); end.writeUInt16LE(entries.length, 6); end.writeUInt32LE(size, 8); end.writeUInt32LE(at, 12);
+  return Buffer.concat([...files, ...list, Buffer.from("PK\u0005\u0006"), end]);
 }
 
 export type Repo = {
