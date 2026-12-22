@@ -6,23 +6,23 @@ use std::io::IsTerminal;
 use std::time::Duration;
 
 use crate::term::{Event, Key, Keys};
-use crate::ui::{self, pc, st, BAR};
+use crate::ui::{self, or, pc, st, BAR};
 
 /// `process.stdin.isTTY`.
 pub fn tty() -> bool { std::io::stdin().is_terminal() }
 
 #[derive(Clone, Copy, PartialEq)]
 enum State { Active, Error, Submit, Cancel }
-fn symbol(s: State) -> String { match s { State::Active => st::cyan("◆"), State::Cancel => st::red("■"), State::Error => st::yellow("▲"), State::Submit => st::green("◇") } }
-fn bar(s: State) -> String { match s { State::Active => st::cyan(BAR), State::Cancel => st::red(BAR), State::Error => st::yellow(BAR), State::Submit => st::green(BAR) } }
+fn symbol(s: State) -> String { match s { State::Active => st::cyan(or("◆", "*")), State::Cancel => st::red(or("■", "x")), State::Error => st::yellow(or("▲", "x")), State::Submit => st::green(or("◇", "o")) } }
+fn bar(s: State) -> String { match s { State::Active => st::cyan(ui::bar()), State::Cancel => st::red(ui::bar()), State::Error => st::yellow(ui::bar()), State::Submit => st::green(ui::bar()) } }
 
 /// `wrapTextWithPrefix`.
 fn prefixed(text: &str, prefix: &str, first: &str) -> String {
     ui::wrap(text, ui::columns().saturating_sub(ui::width(prefix)).max(1)).split('\n').enumerate().map(|(i, l)| format!("{}{l}", if i == 0 { first } else { prefix })).collect::<Vec<_>>().join("\n")
 }
 fn footer(parts: &[&str]) -> Vec<String> {
-    let mut l: Vec<String> = { let p = format!("{}  ", st::cyan(BAR)); prefixed(&parts.join(" • "), &p, &p) }.split('\n').map(String::from).collect();
-    l.push(st::cyan("└"));
+    let mut l: Vec<String> = { let p = format!("{}  ", st::cyan(ui::bar())); prefixed(&parts.join(" • "), &p, &p) }.split('\n').map(String::from).collect();
+    l.push(st::cyan(or("└", "—")));
     l
 }
 fn lines(s: &str) -> usize { s.split('\n').count() }
@@ -130,21 +130,21 @@ fn ask(q: &mut dyn Question) -> bool {
         if matches!(state, State::Submit | State::Cancel) { drop(keys); ui::out("\n\x1b[?25h"); return state == State::Submit }
     }
 }
-fn head(s: State, message: &str, bar: &str) -> String { format!("{}\n{}\n", st::gray(BAR), prefixed(message, bar, &format!("{}  ", symbol(s)))) }
+fn head(s: State, message: &str, bar: &str) -> String { format!("{}\n{}\n", st::gray(ui::bar()), prefixed(message, bar, &format!("{}  ", symbol(s)))) }
 
 struct Confirm<'a> { message: &'a str, yes: bool }
 impl Question for Confirm<'_> {
     fn moved(&mut self, _: &str) { self.yes = !self.yes }
     fn letter(&mut self, yes: bool) -> bool { self.yes = yes; true }
     fn frame(&self, s: State, _: &str) -> String {
-        let gray = format!("{}  ", st::gray(BAR));
+        let gray = format!("{}  ", st::gray(ui::bar()));
         let top = head(s, self.message, &gray);
         let word = if self.yes { "Yes" } else { "No" };
-        let choice = |on: bool, t: &str| if on { format!("{} {t}", st::green("●")) } else { format!("{} {}", st::dim("○"), st::dim(t)) };
+        let choice = |on: bool, t: &str| if on { format!("{} {t}", st::green(or("●", ">"))) } else { format!("{} {}", st::dim(or("○", " ")), st::dim(t)) };
         match s {
             State::Submit => format!("{top}{gray}{}", st::dim(word)),
-            State::Cancel => format!("{top}{gray}{}\n{}", st::strike(st::dim(word)), st::gray(BAR)),
-            _ => format!("{top}{}  {} {} {}\n{}\n", st::cyan(BAR), choice(self.yes, "Yes"), st::dim("/"), choice(!self.yes, "No"), st::cyan("└")),
+            State::Cancel => format!("{top}{gray}{}\n{}", st::strike(st::dim(word)), st::gray(ui::bar())),
+            _ => format!("{top}{}  {} {} {}\n{}\n", st::cyan(ui::bar()), choice(self.yes, "Yes"), st::dim("/"), choice(!self.yes, "No"), st::cyan(or("└", "—"))),
         }
     }
 }
@@ -174,16 +174,16 @@ struct Select<'a> { message: &'a str, items: &'a [Item], at: usize }
 impl Question for Select<'_> {
     fn moved(&mut self, way: &str) { self.at = step(self.at, way, self.items.len()) }
     fn frame(&self, s: State, _: &str) -> String {
-        let gray = format!("{}  ", st::gray(BAR));
+        let gray = format!("{}  ", st::gray(ui::bar()));
         let top = head(s, self.message, &format!("{}  ", bar(s)));
         let label = &self.items[self.at].label;
         match s {
             State::Submit => format!("{top}{}", prefixed(&each_line(label, |s| st::dim(s)), &gray, &gray)),
-            State::Cancel => format!("{top}{}\n{}", prefixed(&each_line(label, |l| st::strike(st::dim(l))), &gray, &gray), st::gray(BAR)),
+            State::Cancel => format!("{top}{}\n{}", prefixed(&each_line(label, |l| st::strike(st::dim(l))), &gray, &gray), st::gray(ui::bar())),
             _ => {
-                let side = format!("{}  ", st::cyan(BAR));
+                let side = format!("{}  ", st::cyan(ui::bar()));
                 let foot = footer(&[&format!("{} to navigate", st::dim("↑/↓")), &format!("{} confirm", st::dim("Enter:"))]);
-                let list = window(self.items.len(), self.at, units(&side), lines(&top) + foot.len() + 1, &|i, here| { let x = &self.items[i]; if here { format!("{} {}{}", st::green("●"), x.label, x.hinted()) } else { format!("{} {}", st::dim("○"), each_line(&x.label, |s| st::dim(s))) } });
+                let list = window(self.items.len(), self.at, units(&side), lines(&top) + foot.len() + 1, &|i, here| { let x = &self.items[i]; if here { format!("{} {}{}", st::green(or("●", ">")), x.label, x.hinted()) } else { format!("{} {}", st::dim(or("○", " ")), each_line(&x.label, |s| st::dim(s))) } });
                 format!("{top}{side}{}\n{}\n", list.join(&format!("\n{side}")), foot.join("\n"))
             }
         }
@@ -209,29 +209,29 @@ impl Question for Multi<'_> {
         (self.required && self.on.is_empty()).then(|| format!("Please select at least one option.\n{}", st::reset(st::dim(format!("Press {} to select, {} to submit", st::gray(st::bg_white(st::inverse(" space "))), st::gray(st::bg_white(st::inverse(" enter "))))))))
     }
     fn frame(&self, s: State, why: &str) -> String {
-        let gray = format!("{}  ", st::gray(BAR));
+        let gray = format!("{}  ", st::gray(ui::bar()));
         let top = head(s, self.message, &format!("{}  ", bar(s)));
         let chosen = |paint: &dyn Fn(&str) -> String| (0..self.items.len()).filter(|i| self.on.contains(i)).map(|i| each_line(&self.items[i].label, paint)).collect::<Vec<_>>().join(&st::dim(", "));
         let style = |i: usize, here: bool| {
             let x = &self.items[i];
             match (self.on.contains(&i), here) {
-                (true, true) => format!("{} {}{}", st::green("◼"), x.label, x.hinted()),
-                (true, false) => format!("{} {}{}", st::green("◼"), each_line(&x.label, |s| st::dim(s)), x.hinted()),
-                (false, true) => format!("{} {}{}", st::cyan("◻"), x.label, x.hinted()),
-                (false, false) => format!("{} {}", st::dim("◻"), each_line(&x.label, |s| st::dim(s))),
+                (true, true) => format!("{} {}{}", st::green(or("◼", "[+]")), x.label, x.hinted()),
+                (true, false) => format!("{} {}{}", st::green(or("◼", "[+]")), each_line(&x.label, |s| st::dim(s)), x.hinted()),
+                (false, true) => format!("{} {}{}", st::cyan(or("◻", "[•]")), x.label, x.hinted()),
+                (false, false) => format!("{} {}", st::dim(or("◻", "[ ]")), each_line(&x.label, |s| st::dim(s))),
             }
         };
         let list = |side: &str, below: usize| window(self.items.len(), self.at, units(side), lines(&top) + below, &style).join(&format!("\n{side}"));
         match s {
             State::Submit => { let t = chosen(&|l| st::dim(l)); format!("{top}{}", prefixed(&if t.is_empty() { st::dim("none") } else { t }, &gray, &gray)) }
-            State::Cancel => { let t = chosen(&|l| st::strike(st::dim(l))); if t.trim().is_empty() { format!("{top}{}", st::gray(BAR)) } else { format!("{top}{}\n{}", prefixed(&t, &gray, &gray), st::gray(BAR)) } }
+            State::Cancel => { let t = chosen(&|l| st::strike(st::dim(l))); if t.trim().is_empty() { format!("{top}{}", st::gray(ui::bar())) } else { format!("{top}{}\n{}", prefixed(&t, &gray, &gray), st::gray(ui::bar())) } }
             State::Error => {
-                let side = format!("{}  ", st::yellow(BAR));
-                let foot = why.split('\n').enumerate().map(|(i, l)| if i == 0 { format!("{}  {}", st::yellow("└"), st::yellow(l)) } else { format!("   {l}") }).collect::<Vec<_>>().join("\n");
+                let side = format!("{}  ", st::yellow(ui::bar()));
+                let foot = why.split('\n').enumerate().map(|(i, l)| if i == 0 { format!("{}  {}", st::yellow(or("└", "—")), st::yellow(l)) } else { format!("   {l}") }).collect::<Vec<_>>().join("\n");
                 format!("{top}{side}{}\n{foot}\n", list(&side, lines(&foot) + 1))
             }
             State::Active => {
-                let side = format!("{}  ", st::cyan(BAR));
+                let side = format!("{}  ", st::cyan(ui::bar()));
                 let foot = footer(&[&format!("{} to navigate", st::dim("↑/↓")), &format!("{} select", st::dim("Space:")), &format!("{} confirm", st::dim("Enter:"))]);
                 format!("{top}{side}{}\n{}\n", list(&side, foot.len() + 1), foot.join("\n"))
             }

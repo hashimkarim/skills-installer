@@ -1,0 +1,149 @@
+// Every question the real skills CLI asks, asked by both in a terminal and
+// answered with the same keys: what is on screen before each key, and what is
+// left at the end. Opt-in: see parity.e2e.ts. Needs python3, for a terminal.
+import { strict as assert } from "node:assert";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { before, describe, test } from "node:test";
+import { AGENTS, from, lay, opts as slow } from "./both.ts";
+import { BIN, envOf, exec, type Files, home, Hub, ok, realPackage, said, skillMd, snapshot, write } from "./lib.ts";
+import { Net } from "./net.ts";
+import { Screen } from "./screen.ts";
+
+const opts = { ...slow, skip: slow.skip || (process.platform === "win32" && "no terminal to be had") };
+const hub = new Hub(), web = new Net();
+const UP = "\x1b[A", DOWN = "\x1b[B", LEFT = "\x1b[D", ENTER = "\r", ESC = "\x1b", CTRL_C = "\x03", BACK = "\x7f", SPACE = " ";
+/** What to type, or what must have come since the last key and then what to type. A pair of numbers: the terminal's new size. */
+type Step = string | [see: string, keys: string | [number, number]];
+type Ask = { agents?: string[]; project?: boolean; prepare?: (h: string) => void; env?: NodeJS.ProcessEnv; cols?: number; rows?: number; leaves?: RegExp; tidy?: (t: string) => string };
+
+const PTY = new URL("terminal.py", import.meta.url).pathname;
+async function type(argv: string[], h: string, steps: Step[], { project = true, env = {}, cols = 100, rows = 60, tidy = (t) => t }: Ask) {
+  const job = { argv, cwd: project ? join(h, "proj") : h, env: { ...envOf(h, { DISABLE_TELEMETRY: "1", TERM: "xterm-256color", ...web.env, ...env }) }, cols, rows, steps: steps.map((s) => (typeof s === "string" ? ["", s] : s)) };
+  const { out, typed, code } = JSON.parse(ok(await exec("python3", [PTY, JSON.stringify(job)], h, process.env))) as { out: string[]; typed: number; code: number | null };
+  const screen = new Screen(cols, rows);
+  return { code, typed, shown: out.map((t) => tidy(said(screen.write(t).show(), h))) };
+}
+const ask = (name: string, args: string[], steps: Step[], how: Ask = {}) => test(`${args.join(" ")}: ${name}`, opts, async () => {
+  const homes = [home(how.agents ?? AGENTS), home(how.agents ?? AGENTS)];
+  for (const h of homes) { hub.use(h); mkdirSync(join(h, "proj"), { recursive: true }); how.prepare?.(h); }
+  const [a, b] = await Promise.all([[process.execPath, join(await realPackage(), "bin", "cli.mjs")], [BIN]].map((cmd, i) => type([...cmd, ...args], homes[i], steps, how)));
+  a.shown.forEach((t, i) => assert.equal(b.shown[i], t, `${args.join(" ")}: the screen ${i < steps.length ? `before key ${i + 1}, ${JSON.stringify(steps[i])}` : "at the end"}`));
+  assert.equal(a.typed, steps.length, `it ended before key ${a.typed + 1}\n${a.shown.at(-1)}`);
+  assert.equal(b.typed, a.typed);
+  assert.notEqual(a.code, null, `still running\n${a.shown.at(-1)}`);
+  assert.equal(b.code, a.code);
+  const [x, y] = homes.map((h) => snapshot(h, [".npm", ".cache", ".local"]));
+  assert.deepEqual(y, x);
+  if (how.leaves) assert.ok(x.some((l) => how.leaves!.test(l)), `nothing like ${how.leaves}\n${a.shown.at(-1)}`);
+});
+
+const hidden = "metadata:\n  internal: true\n", long = "What it is for, at some length, so that it doesn't fit on one line of a terminal that is a hundred columns wide, nor quite on two of them if it goes on for long enough, which it does.";
+before(async () => {
+  if (opts.skip) return;
+  await web.start();
+  web.github(hub);
+  const all = (n: number): Files => Object.fromEntries(Array.from({ length: n }, (_, i) => [`skills/s${i}/SKILL.md`, skillMd(`s${i}`)]));
+  await hub.repo("o/pack", { "skills/one/SKILL.md": skillMd("one"), "skills/two/SKILL.md": `---\nname: two\ndescription: ${long}\n---\nx\n`, "skills/three/SKILL.md": skillMd("three"), "skills/secret/SKILL.md": skillMd("secret", "x", hidden) });
+  await hub.repo("o/lone", { "SKILL.md": skillMd("lone") });
+  await hub.repo("o/many", all(20));
+  await hub.repo("o/groups", { ".claude-plugin/marketplace.json": JSON.stringify({ plugins: [{ name: "first-group", source: "./a", skills: ["./x", "./y"] }, { name: "second", source: "./b", skills: ["./z"] }] }), "a/x/SKILL.md": skillMd("x"), "a/y/SKILL.md": skillMd("y"), "b/z/SKILL.md": skillMd("z"), "skills/w/SKILL.md": skillMd("w") });
+  await hub.repo("vercel-labs/skills", { "skills/find-skills/SKILL.md": skillMd("find-skills") });
+  await hub.repo("o/moves", { "skills/m/SKILL.md": skillMd("m"), "skills/n/SKILL.md": skillMd("n") });
+  seeds.moved = home(AGENTS); hub.use(seeds.moved);
+  await lay(seeds.moved, [{ args: ["add", "o/moves", "-y"], project: true }, { args: ["add", "o/moves", "-y", "-g"] }], web.env);
+  await hub.commit("o/moves", { "skills/m/SKILL.md": skillMd("m", "newer") }, ["skills/n"]);
+  const snapshots = web.hosts["skills.sh"];
+  web.hosts["skills.sh"] = async (url, headers) => {
+    if (url.pathname !== "/api/search") return url.pathname.startsWith("/api/v1/") ? undefined : snapshots(url, headers);
+    const q = url.searchParams.get("q")!, l = q.startsWith("lo") ? [{ id: "o/lone/lone", name: "lone", source: "o/lone", installs: 1234 }, { id: "o/pack/one", name: "one", source: "o/pack", installs: 5 }] : q === "ma" ? Array.from({ length: 12 }, (_, i) => ({ id: `o/many/s${i}`, name: `s${i}`, source: "o/many", installs: i })) : [];
+    return { body: { skills: l } };
+  };
+  web.hosts["www.skills.sh"] = (url) => (url.pathname === "/tele/audit" ? { body: Object.fromEntries(url.searchParams.get("skills")!.split(",").map((s) => [s, { ath: { risk: "safe" }, socket: { alerts: 1, risk: "low" }, snyk: { risk: s === "lone" || s === "m" ? "high" : "low" } }])) } : undefined);
+});
+const seeds: Record<string, string> = {};
+/** Nobody is asked about find-skills. */
+const settled = (h: string) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true } }) });
+const AGENTS_Q = "Which agents", SCOPE = "Installation scope", MODE = "Installation method", GO = "Proceed", FIND = "find-skills";
+
+const usual: Step[] = [[SCOPE, ENTER], [AGENTS_Q, ENTER], [MODE, ENTER], [GO, ENTER]];
+
+describe("add", { concurrency: 6 }, () => {
+  // There a spinner that was on screen leaves a line behind; one that was too quick doesn't.
+  ask("in GitHub's CI", ["add", "o/lone"], usual, { prepare: settled, env: { CI: "true", GITHUB_ACTIONS: "true" }, tidy: (t) => t.replace(/^(‹[^›]*›)*\n/gm, "") });
+  for (const [k, env] of [["with ACCESSIBLE", { ACCESSIBLE: "1" }], ["in tmux", { TERM: "tmux", TMUX: "x" }], ["in an unknown terminal", { TERM: "vt52" }], ["in a dumb terminal", { TERM: "dumb" }], ["with FORCE_COLOR=0", { FORCE_COLOR: "0" }]] as const) ask(k, ["add", "o/lone"], usual, { prepare: settled, env });
+  ask("all by the defaults, then no to find-skills", ["add", "o/lone"], [...usual, [FIND, "n"]], { leaves: /skills\/lone/ });
+  ask("then yes to find-skills", ["add", "o/lone"], [...usual, [FIND, "y"]], { leaves: /skills\/find-skills/ });
+  ask("then escape from find-skills", ["add", "o/lone"], [...usual, [FIND, ESC]]);
+  ask("with find-skills already asked about", ["add", "o/lone"], usual, { prepare: settled });
+  ask("with find-skills there", ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/skills/find-skills/SKILL.md": skillMd("find-skills") }) });
+  ask("globally, as copies", ["add", "o/lone"], [[SCOPE, DOWN], ["", ENTER], [AGENTS_Q, ENTER], [MODE, DOWN], ["", ENTER], [GO, ENTER]], { prepare: settled });
+  ask("other agents, searched for", ["add", "o/lone"], [[SCOPE, ENTER], [AGENTS_Q, DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", UP], ["", "c"], ["", "u"], ["", "r"], ["", SPACE], ["", "zzz"], ["", BACK], ["", "\x15"], ["", BACK + BACK + BACK + BACK + BACK], ["", "\x01"], ["", "\x01"], ["", SPACE], ["", ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
+  ask("with the agents chosen last time", ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ["windsurf", "roo", "nope"] }) }) });
+  ask("", ["add", "o/lone", "-g"], [[AGENTS_Q, ENTER], [MODE, ENTER], [GO, "n"]], { prepare: settled });
+  ask("", ["add", "o/lone", "-p", "--copy"], [[AGENTS_Q, ENTER], [GO, LEFT], ["", ENTER]], { prepare: settled });
+  ask("", ["add", "o/lone", "-a", "claude-code"], [[SCOPE, ENTER], [GO, ENTER]], { prepare: settled });
+  ask("", ["add", "o/lone", "-a", "claude-code", "codex", "-g"], [[MODE, ENTER], [GO, ENTER]], { prepare: settled });
+  ask("", ["add", "o/lone", "-y"], [], { prepare: settled });
+  ask("with one agent", ["add", "o/lone"], [[SCOPE, ENTER], [MODE, ENTER], [GO, ENTER]], { agents: [".claude"], prepare: settled });
+  ask("with no agents", ["add", "o/lone"], [["Select agents", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [SCOPE, ENTER], [MODE, ENTER], [GO, ENTER]], { agents: [], prepare: settled });
+  ask("with no agents and none chosen", ["add", "o/lone"], [["Select agents", "\x01"], ["", "\x01"], ["", ENTER], ["", ESC]], { agents: [], prepare: settled });
+  for (const [at, before] of [["scope", []], ["agents", usual.slice(0, 1)], ["method", usual.slice(0, 2)], ["go-ahead", usual.slice(0, 3)]] as [string, Step[]][]) for (const [k, key] of [["escape", ESC], ["ctrl-c", CTRL_C]]) ask(`${k} at the ${at}`, ["add", "o/lone"], [...before, [[SCOPE, AGENTS_Q, MODE, GO][before.length], key]], { prepare: settled });
+  ask("some of the skills", ["add", "o/pack", "-g", "-a", "codex"], [["Select skills", SPACE], ["", DOWN], ["", DOWN], ["", SPACE], ["", UP], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: settled, leaves: /skills\/two/ });
+  ask("none of the skills, then escape", ["add", "o/pack", "-g", "-a", "codex"], [["Select skills", ENTER], ["", ESC]], { prepare: settled });
+  ask("all of the skills", ["add", "o/pack", "-g", "-a", "codex"], [["Select skills", "\x01"], ["", ENTER], [GO, ENTER]], { prepare: settled });
+  ask("ctrl-c at the skills", ["add", "o/pack"], [["Select skills", CTRL_C]], { prepare: settled });
+  ask("skills that don't fit", ["add", "o/many", "-g", "-a", "codex"], [["Select skills", UP], ["", UP], ["", SPACE], ["", DOWN], ["", "s1"], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: settled, rows: 24 });
+  ask("in a narrow terminal", ["add", "o/pack", "-p"], [["Select skills", DOWN], ["", DOWN], ["", SPACE], ["", ENTER], [AGENTS_Q, DOWN], ["", ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled, cols: 44, rows: 20 });
+  ask("skills in groups", ["add", "o/groups", "-g", "-a", "codex"], [["Select skills", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", LEFT], ["", UP], ["", LEFT], ["", "\x1b[C"], ["", "z"], ["", SPACE], ["", BACK], ["", "\x1b[H"], ["", "\t"], ["", ENTER], [GO, ENTER]], { prepare: settled });
+  ask("over one that is there", ["add", "o/pack", "-g", "-a", "codex", "-s", "one"], [[GO, ENTER]], { prepare: (h) => { settled(h); write(h, { ".agents/skills/one/SKILL.md": "mine" }); } });
+  ask("with audits", ["add", "o/lone", "-g", "-a", "codex", "--audit"], [[GO, ENTER]], { prepare: settled });
+  ask("with audits, in the project", ["add", "o/pack", "--audit"], [["Select skills", SPACE], ["", ENTER], ...usual], { prepare: settled });
+  ask("in an Eve project", ["add", "o/lone"], [["", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x", "proj/agent/subagents/helper/x": "x", "proj/agent/subagents/other/x": "x" }); } });
+  ask("no to the Eve project", ["add", "o/lone"], [["", "n"], ...usual], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x" }); } });
+  ask("with agents ruled out by the settings", ["add", "o/lone"], usual, { prepare: (h) => { settled(h); write(h, { "proj/skills.config.yaml": "agents:\n  exclude: [codex, cursor, windsurf]\n" }); } });
+  ask("without colour", ["add", "o/lone"], usual, { prepare: settled, env: { NO_COLOR: "1" } });
+  ask("in a plain terminal", ["add", "o/lone"], usual, { prepare: settled, env: { TERM: "linux" } });
+  ask("where an agent runs it", ["add", "o/lone"], [], { prepare: settled, env: { AI_AGENT: "claude-code" } });
+  ask("in CI", ["add", "o/lone"], usual, { prepare: settled, env: { CI: "1" } });
+  ask("the terminal made smaller", ["add", "o/pack", "-g"], [["Select skills", [60, 30]], ["", DOWN], ["", SPACE], ["", ENTER], [AGENTS_Q, ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
+});
+
+describe("remove, update and sync", { concurrency: 6 }, () => {
+  const prepare = (h: string) => from(seeds.moved)(h);
+  ask("one of them", ["remove"], [["Select skills", SPACE], ["", ENTER], ["Are you sure", ENTER]], { prepare });
+  ask("all of them", ["remove", "-g"], [["Select skills", "a"], ["", ENTER], ["Are you sure", "y"]], { prepare });
+  ask("none", ["remove"], [["Select skills", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], ["Are you sure", "n"]], { prepare });
+  ask("escape", ["remove"], [["Select skills", ESC]], { prepare });
+  ask("escape at the end", ["remove", "m"], [["Are you sure", ESC]], { prepare });
+  ask("by name", ["remove", "m"], [["Are you sure", ENTER]], { prepare });
+  ask("nothing there", ["remove"], []);
+  for (const [k, keys] of [["project", [ENTER]], ["global", [DOWN, ENTER]], ["both", [DOWN, DOWN, ENTER]], ["escape", [ESC]], ["ctrl-c", [CTRL_C]]] as const) ask(k, ["update"], [...keys.map((x, i): Step => [i ? "" : "Update scope", x]), ...(k === "escape" || k === "ctrl-c" ? [] : k === "both" ? [["Would you like", "n"], ["Would you like", "y"]] as Step[] : [["Would you like", "y"]] as Step[])], { prepare });
+  ask("no to what is gone", ["update", "-g"], [["Would you like", ENTER]], { prepare });
+  ask("escape at what is gone", ["update", "-g"], [["Would you like", ESC]], { prepare });
+  ask("by name", ["update", "m"], [["Would you like", ENTER], ["Would you like", ENTER]], { prepare });
+  for (const args of [["check"], ["check", "-g"], ["update", "-y"]]) ask("", args, [], { prepare });
+  ask("nothing there", ["update"], [["Update scope", ENTER]]);
+  ask("no to a flagged one", ["update", "-g", "m", "--audit"], [["Would you like", ENTER], ["anyway?", ENTER]], { prepare });
+  ask("yes to a flagged one", ["update", "-g", "m", "--audit"], [["Would you like", ENTER], ["anyway?", "y"]], { prepare });
+  const pkg = (h: string) => write(h, { "proj/package.json": '{"dependencies":{"p":"1"}}', "proj/node_modules/p/package.json": '{"name":"p","version":"1.0.0"}', "proj/node_modules/p/skills/one/SKILL.md": skillMd("one") });
+  ask("yes", ["sync"], [[AGENTS_Q, ENTER], ["Proceed", ENTER]], { prepare: pkg, leaves: /skills\/one/ });
+  ask("no", ["sync"], [[AGENTS_Q, ENTER], ["Proceed", "n"]], { prepare: pkg });
+  ask("escape", ["sync"], [[AGENTS_Q, ESC]], { prepare: pkg });
+  ask("", ["sync", "-a", "claude-code"], [["Proceed", ENTER]], { prepare: pkg });
+  ask("", ["install"], [], { prepare });
+});
+
+describe("find and use", { concurrency: 6 }, () => {
+  ask("typed, picked and installed", ["find"], [["Search skills", "l"], ["", "o"], ["1.2K", DOWN], ["", UP], ["", ENTER], ...usual], { prepare: settled });
+  ask("nothing found, then escape", ["find"], [["Search skills", "x"], ["", "y"], ["No skills", BACK], ["", ESC]], { prepare: settled });
+  ask("nothing found, then enter", ["f"], [["Search skills", "xy"], ["No skills", ENTER]], { prepare: settled });
+  ask("more than fit, then ctrl-c", ["search"], [["Search skills", "ma"], ["s0", DOWN + DOWN], ["", "\x0e"], ["", "\x10"], ["", DOWN.repeat(12)], ["", CTRL_C]], { prepare: settled });
+  ask("with words", ["find", "lo"], []);
+  ask("where an agent runs it", ["find"], [], { env: { AI_AGENT: "x" } });
+  const env = { PATH: `../bin:${process.env.PATH}` }, prepare = (h: string) => write(h, { "bin/claude": { run: '#!/bin/sh\necho "got $#: $1" | head -3\n' } });
+  ask("no to a flagged one", ["use", "o/lone", "--audit", "-a", "claude-code"], [["anyway?", ENTER]], { env, prepare });
+  ask("yes to a flagged one", ["use", "o/lone", "--audit", "-a", "claude-code"], [["anyway?", "y"]], { env, prepare });
+  ask("nobody asked without an agent", ["use", "o/lone", "--audit"], []);
+  for (const args of [[], ["list"], ["config"], ["init", "x"], ["nope"], ["--help"]]) ask("", args, []);
+});

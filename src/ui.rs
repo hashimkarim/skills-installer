@@ -22,6 +22,10 @@ thread_local! {
 static COLOR: AtomicBool = AtomicBool::new(false);
 static STYLE: AtomicBool = AtomicBool::new(false);
 static CI: AtomicBool = AtomicBool::new(false);
+/// `ACCESSIBLE`: a spinner's words on lines of their own.
+static PLAIN: AtomicBool = AtomicBool::new(false);
+/// A terminal without the signs clack draws with.
+static ASCII: AtomicBool = AtomicBool::new(false);
 /// Held while a spinner draws, so nothing lands in the middle of its line.
 static PEN: Mutex<()> = Mutex::new(());
 
@@ -31,9 +35,23 @@ pub fn init(env: &Env, args: &[String]) {
     let tty = std::io::stdout().is_terminal();
     let no = env.some("NO_COLOR").is_some();
     COLOR.store(!(no || has("--no-color")) && (env.some("FORCE_COLOR").is_some() || has("--color") || env.some("CI").is_some() || (tty && env.get("TERM") != Some("dumb"))), Ordering::Relaxed);
-    let force = env.get("FORCE_COLOR");
-    STYLE.store(match force { Some("0" | "false") => false, Some(_) => true, None => tty && !no && env.get("TERM") != Some("dumb") }, Ordering::Relaxed);
+    STYLE.store(match env.get("FORCE_COLOR") { Some(f) => matches!(f, "" | "1" | "true" | "2" | "3"), None => tty && colours(env) }, Ordering::Relaxed);
     CI.store(env.get("CI") == Some("true"), Ordering::Relaxed);
+    PLAIN.store(env.get("ACCESSIBLE").is_some_and(|v| !matches!(v, "" | "0" | "false")), Ordering::Relaxed);
+    let is = |k: &str, v: &str| env.get(k) == Some(v);
+    ASCII.store(if cfg!(windows) { !(["CI", "WT_SESSION", "TERMINUS_SUBLIME"].iter().any(|k| env.some(k).is_some()) || is("ConEmuTask", "{cmd::Cmder}") || is("TERM_PROGRAM", "Terminus-Sublime") || is("TERM_PROGRAM", "vscode") || is("TERM", "xterm-256color") || is("TERM", "alacritty") || is("TERMINAL_EMULATOR", "JetBrains-JediTerm")) } else { is("TERM", "linux") }, Ordering::Relaxed);
+}
+/// Whether Node takes this terminal to have more than two colours (`getColorDepth`).
+fn colours(env: &Env) -> bool {
+    let there = |k: &str| env.get(k).is_some();
+    let term = env.get("TERM").unwrap_or("").to_lowercase();
+    if env.some("NODE_DISABLE_COLORS").is_some() || env.some("NO_COLOR").is_some() || env.get("TERM") == Some("dumb") { return false }
+    if cfg!(windows) || env.some("TMUX").is_some() || (there("TF_BUILD") && there("AGENT_NAME")) { return true }
+    if there("CI") { return ["APPVEYOR", "BUILDKITE", "CIRCLECI", "DRONE", "GITEA_ACTIONS", "GITHUB_ACTIONS", "GITLAB_CI", "TRAVIS"].iter().any(|k| there(k)) || env.get("CI_NAME") == Some("codeship") }
+    if let Some(v) = env.get("TEAMCITY_VERSION") { return crate::re!(r"^(9\.(0*[1-9]\d*)\.|\d{2,}\.)").is_match(v) }
+    matches!(env.get("TERM_PROGRAM"), Some("iTerm.app" | "HyperTerm" | "MacTerm" | "Apple_Terminal")) || env.some("COLORTERM").is_some()
+        || matches!(term.as_str(), "eterm" | "cons25" | "console" | "cygwin" | "dtterm" | "gnome" | "hurd" | "jfbterm" | "konsole" | "kterm" | "mlterm" | "mosh" | "putty" | "st" | "terminator")
+        || crate::re!(r"ansi|color|linux|direct|^con[0-9]*x[0-9]|^rxvt|^screen|^xterm|^vt100|^vt220").is_match(&term)
 }
 /// `process.exitCode = 1`.
 pub fn fail() { exit_with(1) }
@@ -112,6 +130,9 @@ colors! {
 pub fn sgr(code: &str) -> String { if COLOR.load(Ordering::Relaxed) { format!("\x1b[{code}m") } else { String::new() } }
 
 pub const BAR: &str = "│";
+/// `unicodeOr`.
+pub fn or(sign: &'static str, plain: &'static str) -> &'static str { if ASCII.load(Ordering::Relaxed) { plain } else { sign } }
+pub fn bar() -> &'static str { or(BAR, "|") }
 
 /// `formatError`: a coded error with its fix, else the message.
 pub fn format_error(e: &Error) -> String {
@@ -123,8 +144,8 @@ pub fn format_error(e: &Error) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Log { Message, Info, Success, Step, Warn, Error }
 fn clack(kind: Log, msg: &str) -> String {
-    let bar = st::gray(BAR);
-    let sym = match kind { Log::Message => bar.clone(), Log::Info => st::blue("●"), Log::Success => st::green("◆"), Log::Step => st::green("◇"), Log::Warn => st::yellow("▲"), Log::Error => st::red("■") };
+    let bar = st::gray(bar());
+    let sym = match kind { Log::Message => bar.clone(), Log::Info => st::blue(or("●", "•")), Log::Success => st::green(or("◆", "*")), Log::Step => st::green(or("◇", "o")), Log::Warn => st::yellow(or("▲", "!")), Log::Error => st::red(or("■", "x")) };
     let mut t = vec![bar.clone()];
     for (i, l) in msg.split('\n').enumerate() {
         let lead = if i == 0 { &sym } else { &bar };
@@ -145,18 +166,18 @@ pub fn warning(m: impl AsRef<str>) { log(Log::Warn, m) }
 pub fn error(m: impl AsRef<str>) { log(Log::Error, m) }
 /// `diagnosticDetail`: said even when quiet.
 pub fn detail(m: impl AsRef<str>) { let t = clack(Log::Message, m.as_ref()); if quiet() { err(&t) } else { out(&t) } }
-pub fn intro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}  {}\n", st::gray("┌"), m.as_ref())) } }
-pub fn outro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}\n{}  {}\n\n", st::gray(BAR), st::gray("└"), m.as_ref())) } }
+pub fn intro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}  {}\n", st::gray(or("┌", "T")), m.as_ref())) } }
+pub fn outro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}\n{}  {}\n\n", st::gray(bar()), st::gray(or("└", "—")), m.as_ref())) } }
 pub fn error_outro(m: impl AsRef<str>) { if quiet() { err_line(m.as_ref()) } else { outro(m) } }
-pub fn cancel(m: impl AsRef<str>) { let t = format!("{}  {}\n\n", st::gray("└"), st::red(m.as_ref())); if quiet() { err(&t) } else { out(&t) } }
+pub fn cancel(m: impl AsRef<str>) { let t = format!("{}  {}\n\n", st::gray(or("└", "—")), st::red(m.as_ref())); if quiet() { err(&t) } else { out(&t) } }
 fn boxed(body: &str, title: &str) -> String {
     let wrapped = wrap(body, columns().saturating_sub(6).max(1));
     let lines: Vec<&str> = std::iter::once("").chain(wrapped.split('\n')).chain(std::iter::once("")).collect();
     let n = width(title);
     let t = lines.iter().map(|l| width(l)).max().unwrap_or(0).max(n) + 2;
-    let bar = st::gray(BAR);
+    let bar = st::gray(bar());
     let rows: Vec<String> = lines.iter().map(|l| format!("{bar}  {l}{}{bar}", " ".repeat(t - width(l)))).collect();
-    format!("{bar}\n{}  {} {}\n{}\n{}\n", st::green("◇"), st::reset(title), st::gray(format!("{}╮", "─".repeat((t - n).saturating_sub(1).max(1)))), rows.join("\n"), st::gray(format!("├{}╯", "─".repeat(t + 2))))
+    format!("{bar}\n{}  {} {}\n{}\n{}\n", st::green(or("◇", "o")), st::reset(title), st::gray(format!("{}{}", or("─", "-").repeat((t - n).saturating_sub(1).max(1)), or("╮", "+"))), rows.join("\n"), st::gray(format!("{}{}{}", or("├", "+"), or("─", "-").repeat(t + 2), or("╯", "+"))))
 }
 pub fn note(body: &str, title: &str) { if !quiet() { out(&boxed(body, title)) } }
 /// A note shown even when quiet, on stderr then (`securityNote`).
@@ -164,29 +185,44 @@ pub fn loud_note(body: &str, title: &str) { let t = boxed(body, title); if quiet
 /// A note a question depends on, shown when `required` (`confirmationNote`).
 pub fn needed_note(body: &str, title: &str, required: bool) { if !quiet() || required { out(&boxed(body, title)) } }
 
+/// What takes a spinner's last words off the screen.
+fn wiped(was: Option<&str>) -> String {
+    let Some(was) = was else { return String::new() };
+    let above = wrap(was, columns()).matches('\n').count();
+    format!("{}{}\r\x1b[J", if CI.load(Ordering::Relaxed) { "\n" } else { "" }, if above > 0 { format!("\x1b[{above}A") } else { String::new() })
+}
 /// `p.spinner()`: animated in a terminal; its last words stay.
-pub struct Spinner { stop: Option<Arc<AtomicBool>>, words: Arc<Mutex<String>>, hand: Option<std::thread::JoinHandle<()>>, silent: bool }
+pub struct Spinner { stop: Option<Arc<AtomicBool>>, words: Arc<Mutex<String>>, hand: Option<std::thread::JoinHandle<()>>, silent: bool, /** What was last on screen. */ drew: Arc<Mutex<Option<String>>> }
 impl Spinner {
-    pub fn new() -> Self { Spinner { stop: None, words: Arc::default(), hand: None, silent: quiet() || ASIDE.with(Cell::get) } }
+    pub fn new() -> Self { Spinner { stop: None, words: Arc::default(), hand: None, silent: quiet() || ASIDE.with(Cell::get), drew: Arc::default() } }
     pub fn silent() -> Self { let mut s = Spinner::new(); s.silent = true; s }
     pub fn start(&mut self, m: &str) {
         self.halt();
         if self.silent { return }
-        out(&format!("{}\n", st::gray(BAR)));
         self.message(m);
+        let plain = PLAIN.load(Ordering::Relaxed);
+        if plain { let w = self.words.lock().map(|w| w.clone()).unwrap_or_default(); if !w.is_empty() { out(&format!("{w}\n")) } } else { out(&format!("{}\n", st::gray(bar()))) }
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
-        if !std::io::stdout().is_terminal() || KEPT.with(|k| k.borrow().is_some()) || CI.load(Ordering::Relaxed) { return }
-        let words = self.words.clone();
+        if !std::io::stdout().is_terminal() || KEPT.with(|k| k.borrow().is_some()) || plain { return }
+        let (words, drew) = (self.words.clone(), self.drew.clone());
         self.hand = Some(std::thread::spawn(move || {
-            for i in 0usize.. {
-                std::thread::sleep(Duration::from_millis(80));
+            let (ci, signs) = (CI.load(Ordering::Relaxed), if ASCII.load(Ordering::Relaxed) { ["•", "o", "O", "0"] } else { ["◒", "◐", "◓", "◑"] });
+            let mut i = 0usize;
+            loop {
+                std::thread::sleep(Duration::from_millis(if signs[0] == "•" { 120 } else { 80 }));
                 let _pen = PEN.lock();
                 if stop.load(Ordering::Relaxed) { return }
                 let w = words.lock().map(|w| w.clone()).unwrap_or_default();
+                let Ok(mut was) = drew.lock() else { return };
+                // A CI job's log isn't redrawn: a line for each thing said.
+                if ci && was.as_ref() == Some(&w) { continue }
+                let frame = format!("{}  {w}{}", st::magenta(signs[i % 4]), ".".repeat(if ci { 3 } else { (i / 8 % 5).min(3) }));
                 let mut o = std::io::stdout().lock();
-                let _ = write!(o, "\x1b[?25l\r\x1b[J{}  {w}{}", st::magenta(["◒", "◐", "◓", "◑"][i % 4]), ".".repeat((i / 8 % 5).min(3)));
+                let _ = write!(o, "\x1b[?25l{}{}", wiped(was.as_deref()), wrap(&frame, columns()));
                 let _ = o.flush();
+                *was = Some(w);
+                i += 1;
             }
         }));
     }
@@ -195,13 +231,14 @@ impl Spinner {
     fn halt(&mut self) -> bool {
         let Some(s) = self.stop.take() else { return false };
         { let _pen = PEN.lock(); s.store(true, Ordering::Relaxed); }
-        if let Some(h) = self.hand.take() { let _ = h.join(); out("\r\x1b[J\x1b[?25h") }
+        if let Some(h) = self.hand.take() { let _ = h.join(); out(&format!("{}\x1b[?25h", wiped(self.drew.lock().ok().and_then(|w| w.clone()).as_deref()))) }
         true
     }
-    pub fn stop(&mut self, m: impl AsRef<str>) { if self.halt() { out(&format!("{}  {}\n", st::green("◇"), m.as_ref())) } }
+    pub fn stop(&mut self, m: impl AsRef<str>) { if self.halt() { self.last(&st::green(or("◇", "o")), m.as_ref()) } }
+    fn last(&self, sign: &str, m: &str) { if PLAIN.load(Ordering::Relaxed) { out(&format!("{}\n", if m.is_empty() { "Done" } else { m })) } else { out(&format!("{sign}  {m}\n")) } }
     pub fn clear(&mut self) { self.halt(); }
     /// The command ends while it runs.
-    pub fn canceled(&mut self) { if self.halt() { out(&format!("{}  Canceled\n", st::red("■"))) } }
+    pub fn canceled(&mut self) { if self.halt() { self.last(&st::red(or("■", "x")), "Canceled") } }
 }
 impl Drop for Spinner { fn drop(&mut self) { self.halt(); } }
 
