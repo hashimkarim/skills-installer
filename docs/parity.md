@@ -1,64 +1,68 @@
 # Parity with the skills CLI
 
-The goal is the skills CLI's whole behaviour. This says how sameness is
-decided, what is ported, and the order for the rest.
+The goal is the skills CLI's whole behaviour. It is ported in full for
+release 1.11.0. This says how that is decided, what is covered and by which
+cases, and the differences that are left.
 
 ## Rules
 
 1. **The real tool decides.** A behaviour is ported when a case in
-   `tests/parity.e2e.ts` gives both programs the same arguments and finds
-   the same result. Reading the source is how to find out what to write, not
-   proof that it matches.
-2. **What isn't ported is refused by name.** An option is never ignored,
-   because ignoring one installs something other than what was asked for.
+   `tests/*.e2e.ts` gives both programs the same arguments, files and answers
+   from the web, and finds the same result. Reading the source is how to find
+   out what to write, not proof that it matches.
+2. **What isn't ported is refused by name.** Nothing is ignored in silence,
+   because that does something other than what was asked for. What the tool
+   itself ignores or refuses is ignored or refused here too.
 3. **One release at a time.** `MATCHES` in `src/lib.rs` names the release this
-   matches, and the parity tests run that release. Moving it is its own
-   change: read the release's diff, then make the cases pass.
-4. **Sameness covers files, modes, links, lock files, exit codes and
-   `--json`.** Decorated terminal output needs the same information, not the
-   same boxes.
+   matches, and the cases run that release. Moving it is its own change: read
+   the release's diff, then make the cases pass.
+4. **Sameness covers files, modes, links, lock files, exit codes and what is
+   printed**, `--json` and prompts included. A case that doesn't compare
+   what is printed says why.
 5. **Differences are listed here**, with a reason. An unlisted one is a bug.
 
-## Ported
+## What is ported
 
-| Command | What works |
-|---|---|
-| `add` | A GitHub repo however it is written: `owner/repo`, any github.com or `git@` URL, `owner/repo@skill`, `#ref`, a branch, tag or commit, a path inside the repo, a repo since renamed. `-s` with whole names, or `-y` for every skill; `-g` and `-p`; `-l` |
-| `update` | One global skill that came from GitHub, with `-g -y` |
+Checked against the 1.11.0 package: every command and alias its `cli.mjs`
+starts, every option its parsers take, every key of its config schema, every
+variable it reads and everything its `index.mjs` exports.
 
-## Next, in order
+| | What | Cases in `tests/` |
+|---|---|---|
+| Commands | `add` (`a`), `use`, `remove` (`rm`, `r`), `list` (`ls`), `find` (`search`, `f`, `s`), `update` (`upgrade`), `check`, `install` (`i`, `experimental_install`), `init`, `sync` (`experimental_sync`), `config`; `--help`, `--version`; the program under both its names, `skills` and `add-skill` | `commands`, `parity`, `update`, `install`, `config` |
+| Options | All of them, short and long, also those `--help` leaves out: `--metadata`, `--include-internal`, `--no-include-internal`, `--project` for `list` | the same |
+| Sources | GitHub in every spelling and under `GH_HOST`, GitLab, Azure, any git remote, submodules, private repos, local folders, websites with a `.well-known` index, downloads and archives, Notion | `sources`, `parity`, `environment` |
+| Agents | All of the tool's agents: how each is found, where it keeps skills, Eve's subagents and frontmatter, and the agent that is running the command | `parity`, `environment`, `golden` |
+| Settings | `skills.config.yaml` and `~/.config/skills/config.yaml`, all 18 keys, `config` keeping a file's comments | `config` |
+| Files | `skills-lock.json`, the global lock, `.gitignore` | `parity`, `update`, `install` |
+| Prompts | Every question, compared screen by screen as the same keys are typed, in several kinds of terminal | `prompts` |
+| skills.sh | Search, snapshots, security audits and their warnings | `commands`, `audits`, `parity` |
+| Environment | `ACCESSIBLE`, `AI_AGENT` and the other signs of an agent, `APPDATA`, `ASTRBOT_ROOT`, `AUTOHAND_HOME`, `CI` and its kin, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `EDITOR`, `VISUAL`, `FLATPAK_XDG_CONFIG_HOME`, `FORCE_COLOR`, `NO_COLOR`, `TERM`, `GH_HOST`, `GH_TOKEN`, `GITHUB_TOKEN`, git's own, `GROK_HOME`, `HERMES_HOME`, `INSTALL_INTERNAL_SKILLS`, `REASONIX_HOME`, `SARVAM_HOME`, `VIBE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `SKILLS_` `API_URL`, `CLONE_CONCURRENCY`, `CLONE_TIMEOUT_MS`, `CONFIG`, `NO_CONFIG`, `DEBUG`, `DOWNLOAD_URL`, `DOWNLOAD_MAX_BYTES`, `EXTRACT_MAX_BYTES`, `EXTRACT_MAX_FILES` | `environment` and the rest |
+| Library | `getSupportedAgents`, `detectAgents`, `loadConfig`, `resolveSource`, `installSkills`, `listSkills`, `removeSkills`, `searchSkills`, `version`, and the error codes, under Rust's spelling of their names | `library` |
 
-Each step is usable by itself. The first two remove what people meet first.
+A GitHub token goes to GitHub's API and to nobody else: not to skills.sh, not
+to raw files, and not on to another host when an answer redirects.
+`environment` and `offline` check who was told.
 
-1. **GitHub sources as people type them.** Done.
-2. **Choosing agents and skills.** `-a`, `--all`, `--exclude`, patterns,
-   `--copy`, `--rename`, `-q`, and narrowing to the agent that called it.
-3. **`list`, `remove`, and `check`.**
-4. **All of `update`.** Several skills, project skills, `--source`, `--prune`,
-   `--discover`.
-5. **`install`** from the lock file, with `--frozen-lockfile`.
-6. **Git.** GitLab, Azure, any git URL, private repos, submodules, and the
-   clone `add` and `update` fall back to when GitHub's API can't answer.
-7. **Other sources.** Local folders, websites' `.well-known` index, direct
-   downloads and archives, Notion.
-8. **`config`** and the two config files, `.gitignore` handling, and Eve's
-   rewritten frontmatter.
-9. **`sync`** from npm packages.
-10. **`find`, `use`, `init`,** the interactive prompts, and the security audit
-    warnings from skills.sh.
-11. **The library.** The functions the npm package exports, as a stable Rust
-    API.
+## Not checked yet
 
-## Differences today
+- **macOS and Windows.** CI is set up to run everything there, but its jobs
+  aren't starting. All of this was run on Linux. The prompt cases need a Unix
+  terminal, so Windows prompts will need a look by hand.
+
+## Differences
 
 | Difference | Why | Ends with |
 |---|---|---|
-| `add -l` prints a plain list | The tool draws boxes | Stays |
-| No telemetry is sent | Undecided: skills.sh's install counts come from it | A decision |
-| No security audit warnings | Not ported yet | Step 10 |
-| Always installs for every agent found, even when an agent runs it | Not ported yet | Step 2 |
-| The config files aren't read | Not ported yet | Step 8 |
-| A project install that would write Eve's files is refused | Not ported yet | Step 8 |
-| `update` fails when GitHub's API can't answer | The tool clones instead | Step 4 |
+| **No telemetry is sent**, by the commands or the library. The options and settings about it are taken, and still decide whether audits are asked for | skills.sh's install counts come from it, so it is the owner's choice | A decision |
+| Hints and help say `skills …`, not `npx skills …` | There is no npm package | Stays |
+| `--version` says `0.1.0 (matches skills 1.11.0)` | Both numbers matter | Stays |
 | With no `git` to run, a GitHub repo comes from its tarball | The tool fails there. A tarball leaves out submodules and files marked `export-ignore` | Stays |
-| An archive entry that goes through a link, or lands on an earlier entry, fails the install | A tarball could otherwise write outside its folder | Stays |
+| An archive entry that goes through a link, or lands on an earlier entry, fails the install | It could otherwise write outside its folder | Stays |
+| An error the tool doesn't expect has no stack trace, and wording that is Node's own (JSON that can't be read, a program that isn't there) is ours | They are the engine's words | Stays |
+| A spinner writes nothing when the output isn't a terminal | The tool writes its frames into the file or pipe | Stays |
+| `sync` lists what it did in a fixed order, and warnings about a skill's files come in one | The tool's order is whatever finished first | Stays |
+| An audit from skills.sh without a `risk` is passed over | The tool crashes | Stays |
+| YAML in a config file is read by YAML 1.2's core rules. Tags outside them, `%YAML 1.1` files and the parser's own warnings aren't handled | No setting needs them | Stays |
+| The library takes no `telemetry` or `metadata` option, and values its types rule out have no error. A dropped source cleans up after itself, so `SKILLS_SOURCE_DISPOSED` can't happen | They would do nothing | Stays |
+| The library's `add`, `list` and `update`, which other programs use, read no config file and ask for no audits | They were made for callers that decide those themselves | Stays |

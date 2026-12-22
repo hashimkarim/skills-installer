@@ -2,43 +2,61 @@
 
 A Rust port of the [skills CLI](https://github.com/vercel-labs/skills): one
 program that installs agent skills, with no Node. It takes the same
-arguments and leaves the same files, links and lock files, so you can move
-between the two in either direction.
+arguments, asks the same questions and leaves the same files, links and lock
+files, so you can move between the two in either direction.
 
-It isn't finished. It matches skills 1.11.0 for the commands below and
-refuses everything else by name. [docs/parity.md](docs/parity.md) has the
-full list of what is ported and what comes next.
+It matches skills 1.11.0 in full: every command, option, setting, prompt and
+exported function. [docs/parity.md](docs/parity.md) says how that is checked
+and lists the differences that are left. The main one is that no telemetry
+is sent.
 
 ```bash
-skills add OWNER/REPO -g -y                # every skill in it
-skills add OWNER/REPO@SKILL -g -y          # one
-skills add OWNER/REPO#BRANCH -s NAME -p -y # from a branch, tag or commit
-skills add OWNER/REPO -l                   # list what it holds
-skills update NAME -g -y
+skills add OWNER/REPO                      # asks which skills, and for which agents
+skills add OWNER/REPO@SKILL -g -y          # one skill, for you, asking nothing
+skills list
+skills update
+skills remove SKILL
+skills find WORDS
+skills --help                              # everything else
 ```
 
-This is an independent project, not made or endorsed by Vercel.
+It is installed under both of the real tool's names, `skills` and
+`add-skill`. Where the real tool's hints say `npx skills`, these say `skills`.
 
-There is another Rust port, [qntx-labs/skill](https://github.com/qntx-labs/skill),
-with interactive menus and more commands today. This one aims to match the
-skills CLI exactly: its tests give the real tool the same arguments and
-compare the results.
+As a library, it has what the npm package exports, under Rust's spelling of
+the names:
+
+```rust
+use skills_installer::{install_skills, InstallOptions};
+
+let done = install_skills("vercel-labs/agent-skills", &InstallOptions {
+    skills: Some(vec!["web-design-guidelines".into()]),
+    ..Default::default()
+})?;
+```
+
+This is an independent project, not made or endorsed by Vercel. There is
+another Rust port, [qntx-labs/skill](https://github.com/qntx-labs/skill).
+This one aims to match the skills CLI exactly: its tests give the real tool
+the same arguments and compare what is printed and what is left.
 
 ## Working on it
 
 ```bash
 cargo build && cargo test
 node --test tests/offline.test.ts                  # a stand-in GitHub, no network
-SKILLS_INSTALLER_E2E=1 node --test tests/golden.e2e.ts  # tests/data still says what the real package says
-SKILLS_INSTALLER_E2E=1 node --test tests/parity.e2e.ts  # against the real tool and GitHub
+SKILLS_INSTALLER_E2E=1 node --test tests/*.e2e.ts  # beside the real tool
 ```
 
 The last one decides whether something is ported: it gives the same
 arguments to both programs, each in a throwaway home folder, and compares
-everything they leave behind. The tests need Node 22.20 or newer; the
-program doesn't.
+everything they print and leave behind. It fetches the real tool from npm,
+and a few cases use real repos on GitHub. The tests need Node 22.20 or newer,
+and Python 3 for the prompts; the program needs neither.
 
 ## License
 
 [MIT](LICENSE). The skills CLI, which this is ported from, is also MIT:
-[LICENSE-skills](LICENSE-skills).
+[LICENSE-skills](LICENSE-skills). The reading and writing of YAML config
+files is ported from the `yaml` package, which is ISC:
+[LICENSE-yaml](LICENSE-yaml).
