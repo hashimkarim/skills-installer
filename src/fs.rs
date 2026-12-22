@@ -60,6 +60,13 @@ impl<T> Says<T> for io::Result<T> { fn says(self, call: &str, p: &str) -> R<T> {
 
 pub fn text_of(bytes: Vec<u8>) -> String { String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()) }
 
+/// `realpath`: links resolved, in the plain form (Rust's own answer on Windows starts `\\\\?\\`).
+pub fn real(p: &str) -> Option<String> {
+    let r = fs::canonicalize(p).ok()?.to_string_lossy().into_owned();
+    if !WIN { return Some(r) }
+    Some(match r.strip_prefix(r"\\?\UNC\") { Some(share) => format!(r"\\{share}"), None => r.strip_prefix(r"\\?\").map_or(r.clone(), String::from) })
+}
+
 pub fn mkdirs(p: &str) -> R<()> { fs::create_dir_all(p).says("mkdir", p) }
 
 pub fn write(p: &str, text: &str) -> R<()> { fs::write(p, text).says("open", p) }

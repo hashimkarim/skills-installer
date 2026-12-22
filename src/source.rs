@@ -1,47 +1,77 @@
-//! A repo at a commit, from GitHub's tarball instead of a git clone, and the
-//! GitHub API answers the skills CLI also asks for (the repo's own name, a
-//! tree, the newest commit on a branch).
+//! A source on disk: a git clone, or for a GitHub repo without git, its
+//! tarball; and the GitHub API answers the skills CLI also asks for (the
+//! repo's own name, a tree, the newest commit on a branch).
 
 use std::fs;
 use std::io::Read;
 
 use crate::fetch::{self, Fetcher};
 use crate::fs::R;
+use crate::git::{self, Submodules};
 use crate::json::Json;
+use crate::parse::{Kind, Source};
+use crate::run::Env;
 use crate::{bail, join};
 
-/// `repos/O/R`'s `full_name`, when GitHub answers: the casing the tool records.
+/// `fetchRepoInfo`'s `full_name`: the repo as GitHub names it now, in GitHub's casing.
 pub fn full_name(f: &Fetcher, repo: &str) -> Option<String> {
-    let r = f.get(&fetch::repo_url(repo)).filter(|r| r.status == 200)?;
-    crate::json::parse(&r.text)?.get("full_name")?.as_str().filter(|n| crate::pat::repo(n)).map(String::from)
+    f.api(&[fetch::repo_url(repo)], |j, _| Some(j.get("full_name").and_then(Json::as_str).filter(|n| crate::pat::api_repo(n)).map(String::from)))?
 }
 
 /// `fetchRepoTree`: the tree at `git_ref`, else at `HEAD`, `main`, `master`. With the ref that answered.
 pub fn tree(f: &Fetcher, repo: &str, git_ref: Option<&str>) -> Option<(Json, String)> {
     let refs: Vec<&str> = git_ref.map_or_else(|| vec!["HEAD", "main", "master"], |r| vec![r]);
-    refs.into_iter().find_map(|r| {
-        let url = if crate::pat::commit(r) { fetch::tree_url(repo, r) } else { fetch::tree_at_url(repo, r) };
-        let res = f.get(&url).filter(|x| x.status == 200)?;
-        let j = crate::json::parse(&res.text)?;
-        (j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()).then(|| (j, r.to_string()))
-    })
+    let urls: Vec<String> = refs.iter().map(|r| fetch::tree_url(repo, r)).collect();
+    f.api(&urls, |j, i| (j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()).then(|| (j.clone(), refs[i].to_string())))
 }
 
+fn newest(f: &Fetcher, repo: &str, branch: Option<&str>) -> Option<(String, Option<String>)> {
+    f.api(&[fetch::commits_url(repo, branch)], |j, _| {
+        let latest = j.as_arr()?.first()?;
+        let sha = latest.get("sha")?.as_str()?.to_lowercase();
+        let tree = latest.get("commit").and_then(|c| c.get("tree")).and_then(|t| t.get("sha")).and_then(Json::as_str).map(String::from);
+        crate::pat::commit(&sha).then_some((sha, tree))
+    })
+}
 /// `fetchTreeCommit`: the newest commit on the branch the tree came from, if it is that tree's.
 pub fn commit_of(f: &Fetcher, repo: &str, tree: &Json, branch: &str) -> Option<String> {
-    let res = f.get(&fetch::commits_url(repo, (branch != "HEAD").then_some(branch))).filter(|x| x.status == 200)?;
-    let latest = crate::json::parse(&res.text)?.as_arr()?.first()?.clone();
-    let sha = latest.get("sha")?.as_str()?.to_lowercase();
-    if !crate::pat::commit(&sha) { return None }
     let tree_sha = tree.get("sha")?.as_str()?;
-    (sha == tree_sha || latest.get("commit").and_then(|c| c.get("tree")).and_then(|t| t.get("sha")).and_then(Json::as_str) == Some(tree_sha)).then_some(sha)
+    newest(f, repo, (branch != "HEAD").then_some(branch)).filter(|(sha, t)| sha == tree_sha || t.as_deref() == Some(tree_sha)).map(|(sha, _)| sha)
+}
+
+/// A source's files in a temp folder, and the commit they are at.
+pub struct Checkout { pub scratch: Scratch, pub root: String, pub commit: Option<String> }
+/// A git source fetched: cloned by git, or a GitHub repo's tarball when there is no git to run.
+pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R<Checkout> {
+    let git_ref = s.git_ref.as_deref();
+    if !f.stand_in() && (s.kind != Kind::Github || git::available(env)) {
+        let scratch = git::clone(&s.url, git_ref, s.subpath.as_deref(), submodules, env)?;
+        return Ok(Checkout { root: scratch.0.clone(), commit: git::head(&scratch.0, env), scratch });
+    }
+    let Some(repo) = s.owner_repo().filter(|r| crate::pat::repo(r)) else { bail!("Failed to clone {}: it names no GitHub repo", s.url) };
+    let commit = match git_ref {
+        Some(r) if crate::pat::sha(r) => r.to_lowercase(),
+        r => match newest(f, &repo, r) { Some((sha, _)) => sha, None => bail!("Failed to clone {}: GitHub gave no commit for {}. Installing git may help", s.url, r.unwrap_or("its default branch")) },
+    };
+    let (scratch, root) = download(f, &repo, &commit)?;
+    Ok(Checkout { scratch, root, commit: Some(commit) })
 }
 
 /// A scratch folder that is removed when dropped, as the tool cleans its clone.
 pub struct Scratch(pub String);
+impl Scratch {
+    /// A new, empty `skills-…` folder under the system's temp folder.
+    pub fn new() -> R<Self> {
+        let mut tag = [0u8; 6];
+        getrandom::fill(&mut tag).map_err(|e| crate::fs::Error::from(format!("no random name for a temp folder: {e}")))?;
+        let dir = join!(std::env::temp_dir().to_string_lossy(), format!("skills-{}", tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        new_private_dir(&dir)?;
+        Ok(Scratch(crate::fs::real(&dir).unwrap_or(dir)))
+    }
+}
 impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
-fn umask() -> u32 {
+pub fn umask() -> u32 {
     #[cfg(unix)]
     {
         // SAFETY: umask only swaps the process's mask; it is put straight back.
@@ -74,16 +104,12 @@ fn through_link(dir: &str, parts: &[String]) -> bool {
 /// that would go through a link unpacked before them, a second entry at one
 /// path, and anything but files, folders and symlinks, are refused or
 /// skipped; modes are what a git checkout gives (`0o777` or `0o666`, less the umask).
-pub fn download(f: &Fetcher, repo: &str, commit: &str) -> R<(Scratch, String)> {
+fn download(f: &Fetcher, repo: &str, commit: &str) -> R<(Scratch, String)> {
     let url = fetch::tarball_url(repo, commit);
-    let Some((status, bytes)) = f.get_bytes(&url) else { bail!("Failed to download https://github.com/{repo} at {commit}: GitHub could not be reached") };
+    let Some((status, bytes)) = f.tarball(repo, commit) else { bail!("Failed to download https://github.com/{repo} at {commit}: GitHub could not be reached") };
     if status != 200 { bail!("Failed to download https://github.com/{repo} at {commit}: GitHub answered {status}") }
-    let base = std::env::temp_dir();
-    let mut tag = [0u8; 6];
-    getrandom::fill(&mut tag).map_err(|e| crate::fs::Error::from(format!("no random name for a temp folder: {e}")))?;
-    let dir = join!(base.to_string_lossy(), format!("skills-{}", tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-    new_private_dir(&dir)?;
-    let scratch = Scratch(dir.clone());
+    let scratch = Scratch::new()?;
+    let dir = scratch.0.clone();
     let mut unpacked: u64 = 0;
     let mask = umask();
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));

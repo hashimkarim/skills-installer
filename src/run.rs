@@ -22,24 +22,35 @@ impl Env {
     /// The value when it is set and isn't empty.
     pub fn some(&self, name: &str) -> Option<&str> { self.get(name).filter(|v| !v.is_empty()) }
     pub fn with(mut self, name: &str, value: impl Into<String>) -> Self { let k = self.key(name); self.0.insert(k, value.into()); self }
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> { self.0.iter() }
     pub fn without(mut self, names: &[&str]) -> Self { for n in names { let k = self.key(n); self.0.remove(&k); } self }
 }
 
-pub struct Ran { pub code: i32, pub stdout: String }
-/// Runs a program with no stdin and keeps what it prints on stdout. None: it
-/// couldn't start, or ran past `limit`.
-pub fn run(cmd: &str, args: &[&str], env: &Env, limit: Duration) -> Option<Ran> {
-    let mut child = Command::new(cmd).args(args).env_clear().envs(&env.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut from = child.stdout.take()?;
-    let out = std::thread::spawn(move || {
-        let mut all = Vec::new();
-        let _ = from.read_to_end(&mut all);
-        text_of(all)
-    });
+pub struct Ran { pub code: i32, pub stdout: String, pub stderr: String }
+/// Why a program gave no answer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum NoRun { Missing, TimedOut }
+/// Runs a program with no stdin and keeps what it prints.
+pub fn run(cmd: &str, args: &[&str], env: &Env, limit: Duration) -> Result<Ran, NoRun> {
+    let mut child = Command::new(program(cmd, env)).args(args).env_clear().envs(&env.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| NoRun::Missing)?;
+    fn read(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            if let Some(mut f) = from { let _ = f.read_to_end(&mut all); }
+            text_of(all)
+        })
+    }
+    let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
     let start = Instant::now();
     loop {
-        if let Some(s) = child.try_wait().ok()? { return Some(Ran { code: s.code().unwrap_or(1), stdout: out.join().unwrap_or_default() }) }
-        if start.elapsed() > limit { let _ = child.kill(); let _ = child.wait(); return None }
+        if let Some(s) = child.try_wait().map_err(|_| NoRun::Missing)? { return Ok(Ran { code: s.code().unwrap_or(1), stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() }) }
+        if start.elapsed() > limit { let _ = child.kill(); let _ = child.wait(); return Err(NoRun::TimedOut) }
         std::thread::sleep(Duration::from_millis(3));
     }
+}
+/// `cmd` on the PATH the child will have: the parent's is searched otherwise once the environment is replaced.
+fn program(cmd: &str, env: &Env) -> String {
+    if cmd.contains(['/', '\\']) { return cmd.into() }
+    let names: &[&str] = if WIN { &[".exe", ""] } else { &[""] };
+    std::env::split_paths(env.get("PATH").unwrap_or("")).flat_map(|d| names.iter().map(move |n| d.join(format!("{cmd}{n}")))).find(|p| p.is_file()).map_or_else(|| cmd.into(), |p| p.to_string_lossy().into_owned())
 }
