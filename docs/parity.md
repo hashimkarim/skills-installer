@@ -23,16 +23,14 @@ decided, what is ported, and the order for the rest.
 
 | Command | What works |
 |---|---|
-| `add` | A GitHub repo at a full commit; `-s` with whole names; `-g` and `-p`; `-l`; `-y` |
+| `add` | A GitHub repo however it is written: `owner/repo`, any github.com or `git@` URL, `owner/repo@skill`, `#ref`, a branch, tag or commit, a path inside the repo, a repo since renamed. `-s` with whole names, or `-y` for every skill; `-g` and `-p`; `-l` |
 | `update` | One global skill that came from GitHub, with `-g -y` |
 
 ## Next, in order
 
 Each step is usable by itself. The first two remove what people meet first.
 
-1. **GitHub sources as people type them.** `owner/repo`, `owner/repo@skill`,
-   `#ref`, branches and tags, a path to one skill, and repos that were renamed
-   (today a renamed repo fails).
+1. **GitHub sources as people type them.** Done.
 2. **Choosing agents and skills.** `-a`, `--all`, `--exclude`, patterns,
    `--copy`, `--rename`, `-q`, and narrowing to the agent that called it.
 3. **`list`, `remove`, and `check`.**
@@ -61,7 +59,6 @@ Each step is usable by itself. The first two remove what people meet first.
 | Always installs for every agent found, even when an agent runs it | Not ported yet | Step 2 |
 | The config files aren't read | Not ported yet | Step 8 |
 | A project install that would write Eve's files is refused | Not ported yet | Step 8 |
-| A renamed repo fails | Redirects aren't followed | Step 1 |
-| `update` fails when GitHub's API can't answer | The tool clones instead | Step 6 |
-| Submodules aren't fetched | A tarball leaves them out | Step 6 |
+| `update` fails when GitHub's API can't answer | The tool clones instead | Step 4 |
+| With no `git` to run, a GitHub repo comes from its tarball | The tool fails there. A tarball leaves out submodules and files marked `export-ignore` | Stays |
 | An archive entry that goes through a link, or lands on an earlier entry, fails the install | A tarball could otherwise write outside its folder | Stays |

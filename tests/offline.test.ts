@@ -25,7 +25,7 @@ const GLOBAL = (h: string) => join(h, ".agents", ".skill-lock.json");
 const lock = (p: string) => JSON.parse(readFileSync(p, "utf8"));
 const fileHash = (data: Buffer) => createHash("sha256").update(`SKILL.md\0${data.length}\0`).update(data).digest("hex");
 
-async function withGitHub(repo: Repo, opts: { limited?: boolean }, body: (gh: Awaited<ReturnType<typeof github>>) => Promise<void>) {
+async function withGitHub(repo: Repo, opts: Parameters<typeof github>[1], body: (gh: Awaited<ReturnType<typeof github>>) => Promise<void>) {
   const gh = await github({ [NAME]: repo }, opts);
   try { await body(gh); } finally { gh.close(); }
 }
@@ -102,6 +102,52 @@ test("with no tree from the API, the lock records the folder's file hash", () =>
   assert.equal(lock(GLOBAL(h)).skills.one.skillFolderHash, fileHash(ONE));
 }));
 
+// With no git to run, a GitHub repo comes from its tarball: every way of naming it still works.
+for (const [from, skills, ref] of [
+  [NAME, ["one", "two"], undefined], [`${NAME}@one`, ["one"], undefined], [`${NAME}#main@two`, ["two"], "main"], [`https://github.com/${NAME}/tree/main/skills/two`, ["two"], "main"], [`${NAME}/skills/one#${COMMIT.toUpperCase()}`, ["one"], COMMIT],
+] as [string, string[], string?][]) {
+  test(`add ${from} without git`, () => withGitHub(PACK, {}, async (gh) => {
+    const h = home();
+    ok(await run(h, gh.base, ["add", from, "-g", "-y"]));
+    assert.deepEqual(readdirSync(join(h, ".agents", "skills")), skills);
+    const e = lock(GLOBAL(h)).skills[skills[0]];
+    assert.deepEqual([e.ref, e.commit, e.skillPath], [ref, COMMIT, `skills/${skills[0]}/SKILL.md`]);
+  }));
+}
+
+const OLD = "old-org/pack";
+/** A HOME whose tracked skill `one` came from a repo's old name. */
+function renamed(): string {
+  const h = tracked("0".repeat(40)), l = lock(GLOBAL(h));
+  l.skills.one.source = OLD;
+  l.skills.one.sourceUrl = `https://github.com/${OLD}.git`;
+  writeFileSync(GLOBAL(h), JSON.stringify(l));
+  return h;
+}
+
+test("a renamed repo is followed by add and update, with the token on every call to the same host", () => withGitHub(PACK, { limited: true, moved: { [OLD]: NAME } }, async (gh) => {
+  const env = { GITHUB_TOKEN: "good" }, fresh = home(), old = renamed();
+  ok(await run(fresh, gh.base, ["add", `${OLD}@one`, "-g", "-y"], env));
+  assert.equal(lock(GLOBAL(fresh)).skills.one.commit, COMMIT);
+  ok(await run(old, gh.base, ["update", "one", "-g", "-y"], env));
+  assert.equal(lock(GLOBAL(old)).skills.one.commit, COMMIT);
+  assert.ok(gh.asked.some((a) => a.path.startsWith(`/repos/${NAME}/`) && a.auth === "Bearer good"), "the token went along");
+}));
+
+test("a token doesn't follow a redirect to another host", async () => {
+  const other = await github({ [NAME]: PACK }, { limited: true }); // it wants a token, so ours is in play
+  try {
+    await withGitHub(PACK, { limited: true, moved: { [OLD]: NAME }, movedTo: other.base }, async (gh) => {
+      for (const [h, args] of [[home(), ["add", `${OLD}@one`]], [renamed(), ["update", "one"]]] as const) {
+        await run(h, gh.base, [...args, "-g", "-y"], { GITHUB_TOKEN: "good" });
+      }
+      assert.ok(other.asked.length > 0, "the redirect was followed");
+      assert.ok(gh.asked.some((a) => a.auth === "Bearer good"), "the token was sent to its own host");
+      assert.deepEqual(other.asked.filter((a) => a.auth !== undefined), []);
+    });
+  } finally { other.close(); }
+});
+
 test("a path that leaves the repo is refused, and nothing is installed", () => withGitHub(plus({ path: "../escape.md", data: Buffer.from("x") }), {}, async (gh) => {
   const h = home(), r = await run(h, gh.base, add("one"));
   assert.equal(r.status, 1);
@@ -153,7 +199,8 @@ test("with GitHub unreachable, add fails, says so and writes nothing", async () 
 test("what isn't ported is refused by name, never ignored", async () => {
   const h = home();
   for (const [args, says] of [
-    [["remove", "one"], /remove isn't supported yet/], [["add", "owner/repo", "-l"], /isn't a source this supports yet/], [["add", URL_, "-s", "one", "-y", "--copy"], /--copy isn't supported yet/],
+    [["remove", "one"], /remove isn't supported yet/], [["add", "https://gitlab.com/owner/repo", "-l"], /a GitLab repo, which isn't supported/], [["add", "./here", "-l"], /a local folder, which isn't supported/],
+    [["add", "git@github.com:owner/repo.git", "-l"], /a git URL, which isn't supported/], [["add", "https://example.com", "-l"], /a website, which isn't supported/], [["add", "https://github.com/o/r/archive/main.zip", "-l"], /a direct download, which isn't supported/], [["add", URL_, "-s", "one", "-y", "--copy"], /--copy isn't supported yet/],
     [["add", URL_, "-s", "o*", "-y"], /patterns aren't supported yet/], [["add", URL_], /interactively isn't supported yet/], [["update", "-g", "-y"], /several skills at once isn't supported yet/],
   ] as const) {
     const r = await run(h, "http://127.0.0.1:9", [...args]);

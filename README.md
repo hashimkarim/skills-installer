@@ -10,8 +10,10 @@ refuses everything else by name. [docs/parity.md](docs/parity.md) has the
 full list of what is ported and what comes next.
 
 ```bash
-skill-stack add https://github.com/OWNER/REPO/tree/COMMIT -s NAME -g -y
-skill-stack add https://github.com/OWNER/REPO/tree/COMMIT -l
+skill-stack add OWNER/REPO -g -y                # every skill in it
+skill-stack add OWNER/REPO@SKILL -g -y          # one
+skill-stack add OWNER/REPO#BRANCH -s NAME -p -y # from a branch, tag or commit
+skill-stack add OWNER/REPO -l                   # list what it holds
 skill-stack update NAME -g -y
 ```
 
@@ -29,7 +31,8 @@ compare the results.
 ```bash
 cargo build && cargo test
 node --test tests/offline.test.ts                  # a stand-in GitHub, no network
-SKILL_STACK_E2E=1 node --test tests/parity.e2e.ts    # against the real tool and GitHub
+SKILL_STACK_E2E=1 node --test tests/golden.e2e.ts  # tests/data still says what the real package says
+SKILL_STACK_E2E=1 node --test tests/parity.e2e.ts  # against the real tool and GitHub
 ```
 
 The last one decides whether something is ported: it gives the same

@@ -3,10 +3,11 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
 export const ROOT = resolve(import.meta.dirname, "..");
@@ -40,6 +41,54 @@ export function exec(cmd: string, args: string[], cwd: string, env: NodeJS.Proce
   });
 }
 export const ok = (r: Ran) => { assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
+
+let package_: Promise<string> | undefined;
+/** The real skills CLI, at the release the binary says it matches, installed once in a throwaway folder: its package's path. */
+export const realPackage = () => (package_ ??= (async () => {
+  const dir = temp("real"), h = home([]);
+  const version = /matches skills ([\d.]+)/.exec(ok(await exec(BIN, ["--version"], dir, envOf(h))))![1];
+  writeFileSync(join(dir, "package.json"), "{}");
+  ok(await exec("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", `skills@${version}`], dir, envOf(h), process.platform === "win32"));
+  return join(dir, "node_modules", "skills");
+})());
+
+/** What a commit holds: a file's text, `{ link }`, or `{ run: text }` for an executable. */
+export type Files = Record<string, string | { link: string } | { run: string }>;
+export function write(dir: string, files: Files) {
+  for (const [path, what] of Object.entries(files)) {
+    const at = join(dir, path);
+    mkdirSync(dirname(at), { recursive: true });
+    if (typeof what === "string") writeFileSync(at, what);
+    else if ("link" in what) symlinkSync(what.link, at);
+    else { writeFileSync(at, what.run); chmodSync(at, 0o755); }
+  }
+}
+export const skillMd = (name: string, body = "text", extra = "") => `---\nname: ${name}\ndescription: About ${name}\n${extra}---\n${body}\n`;
+
+/** A folder of git repos that git finds at `https://github.com/`: real clones, no network. */
+export class Hub {
+  readonly dir = temp("hub");
+  private readonly env = envOf(home([]), { GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" });
+  async git(repo: string, ...args: string[]) { return ok(await exec("git", ["-c", "protocol.file.allow=always", ...args], join(this.dir, `${repo}.git`), this.env)).trim(); }
+  /** A new repo with one commit on `main`. */
+  async repo(name: string, files: Files) {
+    const at = join(this.dir, `${name}.git`);
+    mkdirSync(at, { recursive: true });
+    await this.git(name, "init", "-q", "-b", "main");
+    for (const k of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"]) await this.git(name, "config", k, "true");
+    return this.commit(name, files);
+  }
+  async commit(name: string, files: Files, remove: string[] = []) {
+    const at = join(this.dir, `${name}.git`);
+    for (const p of remove) rmSync(join(at, p), { recursive: true });
+    write(at, files);
+    await this.git(name, "add", "-A");
+    await this.git(name, "commit", "-q", "-m", "change");
+    return this.git(name, "rev-parse", "HEAD");
+  }
+  /** Makes git in this HOME find the repos here. */
+  use(h: string, at = "https://github.com/") { writeFileSync(join(h, ".gitconfig"), `[url "${pathToFileURL(this.dir)}/"]\n\tinsteadOf = ${at}\n[protocol "file"]\n\tallow = always\n`); }
+}
 
 /** Every path under `dir` with its mode, link target or content hash; a lock is shown whole, its times blanked. `skip`: paths left out. */
 export function snapshot(dir: string, skip: string[] = []): string[] {
@@ -114,9 +163,10 @@ export function treeOf(name: string, r: Repo) {
 /**
  * A loopback GitHub: codeload tarballs, `repos/O/R`, trees, commits and raw
  * files. `limited`: API calls without `authorization: Bearer good` get the
- * rate-limit answer.
+ * rate-limit answer. `moved`: old names redirected to new ones, on the server
+ * at `movedTo` when that is given.
  */
-export async function github(repos: Record<string, Repo>, opts: { limited?: boolean } = {}) {
+export async function github(repos: Record<string, Repo>, opts: { limited?: boolean; moved?: Record<string, string>; movedTo?: string } = {}) {
   const asked: Asked[] = [];
   const server = createServer((req: IncomingMessage, res) => {
     const url = new URL(req.url ?? "/", "http://x");
@@ -125,6 +175,8 @@ export async function github(repos: Record<string, Repo>, opts: { limited?: bool
     const json = (v: unknown) => send(200, JSON.stringify(v), { "content-type": "application/json" });
     const parts = url.pathname.split("/").filter(Boolean);
     const api = parts[0] === "repos";
+    const at = api ? 1 : 0, moved = opts.moved?.[parts.slice(at, at + 2).join("/")];
+    if (moved) return send(301, "", { location: `${opts.movedTo ?? ""}/${[...parts.slice(0, at), moved, ...parts.slice(at + 2)].join("/")}${url.search}` });
     if (api && opts.limited && req.headers.authorization !== "Bearer good") return send(403, "{}", { "x-ratelimit-remaining": "0" });
     const name = api ? `${parts[1]}/${parts[2]}` : `${parts[0]}/${parts[1]}`;
     const r = repos[name];
