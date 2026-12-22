@@ -19,7 +19,7 @@ const PACK: Repo = {
 };
 const plus = (...entries: Entry[]): Repo => ({ ...PACK, entries: [...PACK.entries, ...entries] });
 
-const run = (h: string, base: string, args: string[], { cwd = h, ...extra }: NodeJS.ProcessEnv & { cwd?: string } = {}) => exec(BIN, args, cwd, envOf(h, { SKILL_STACK_FETCH_BASE: base, ...extra }));
+const run = (h: string, base: string, args: string[], { cwd = h, ...extra }: NodeJS.ProcessEnv & { cwd?: string } = {}) => exec(BIN, args, cwd, envOf(h, { SKILLS_INSTALLER_FETCH_BASE: base, ...extra }));
 const add = (...names: string[]) => ["add", URL_, "-g", ...names.flatMap((n) => ["-s", n]), "-y"];
 const GLOBAL = (h: string) => join(h, ".agents", ".skill-lock.json");
 const lock = (p: string) => JSON.parse(readFileSync(p, "utf8"));

@@ -1,6 +1,6 @@
 // Loaded before the real skills CLI (NODE_OPTIONS=--import): what it asks of
-// the web goes to the loopback server at SKILL_STACK_NET_BASE, as `/<host>/<path>`.
-const base = process.env.SKILL_STACK_NET_BASE, real = globalThis.fetch;
+// the web goes to the loopback server at SKILLS_INSTALLER_NET_BASE, as `/<host>/<path>`.
+const base = process.env.SKILLS_INSTALLER_NET_BASE, real = globalThis.fetch;
 const loopback = (u) => ["127.0.0.1", "[::1]"].includes(u.hostname);
 globalThis.fetch = async (input, init = {}) => {
   let at = new URL(input?.url ?? input), headers = new Headers(init.headers);

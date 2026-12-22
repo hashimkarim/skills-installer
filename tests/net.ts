@@ -1,6 +1,6 @@
 // A loopback server that answers for every host both programs ask, so a case
 // can say what the web said: the real skills CLI is sent here by hook.mjs, this
-// one by SKILL_STACK_NET_BASE. GitHub's part is answered from a Hub's git repos.
+// one by SKILLS_INSTALLER_NET_BASE. GitHub's part is answered from a Hub's git repos.
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,7 +25,7 @@ export class Net {
   async start() { await new Promise<void>((ok) => this.server.listen(0, "127.0.0.1", ok)); this.server.unref(); this.base = `http://127.0.0.1:${(this.server.address() as { port: number }).port}`; return this; }
   close() { this.server.close(); }
   /** What sends both programs here. Nothing they ask reaches the web, telemetry included. */
-  get env() { return { SKILL_STACK_NET_BASE: this.base, NODE_OPTIONS: `--import=${pathToFileURL(join(ROOT, "tests", "hook.mjs"))}` }; }
+  get env() { return { SKILLS_INSTALLER_NET_BASE: this.base, NODE_OPTIONS: `--import=${pathToFileURL(join(ROOT, "tests", "hook.mjs"))}` }; }
 
   /** GitHub's API and raw files, and skills.sh's snapshots, for the repos in `hub`. `refuse`: what the API says instead. */
   github(hub: Hub, { refuse, snapshots = true, visible = () => true }: { refuse?: () => Answer; snapshots?: boolean; visible?: (repo: string) => boolean } = {}) {

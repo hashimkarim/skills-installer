@@ -2,8 +2,8 @@
 //! and its newest commit, raw files, and tarballs. API calls that GitHub refuses (rate
 //! limit, 401, 404) are retried as the skills CLI retries them: with
 //! GITHUB_TOKEN or GH_TOKEN, then through `gh api`.
-//! For tests, SKILL_STACK_FETCH_BASE sends the same paths to a loopback server
-//! that stands in for GitHub, and SKILL_STACK_NET_BASE sends every address to
+//! For tests, SKILLS_INSTALLER_FETCH_BASE sends the same paths to a loopback server
+//! that stands in for GitHub, and SKILLS_INSTALLER_NET_BASE sends every address to
 //! one that stands in for all of the web, as `/<host>/<path>`.
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -54,7 +54,7 @@ fn loopback_base(name: &str, base: &str) -> R<String> {
     bail!("{name} must be http://127.0.0.1:<port> or http://[::1]:<port> (loopback only)")
 }
 
-/// Asks GitHub, or with SKILL_STACK_FETCH_BASE set, sends the same paths to that loopback origin.
+/// Asks GitHub, or with SKILLS_INSTALLER_FETCH_BASE set, sends the same paths to that loopback origin.
 pub struct Fetcher {
     base: Option<Url>,
     net: Option<Url>,
@@ -67,7 +67,7 @@ pub struct Fetcher {
 impl Fetcher {
     pub fn new(env: &Env) -> R<Self> {
         let base = |name: &str| env.some(name).map(|b| loopback_base(name, b)).transpose().map(|b| b.map(|b| Url::parse(&b).expect("checked")));
-        Ok(Fetcher { base: base("SKILL_STACK_FETCH_BASE")?, net: base("SKILL_STACK_NET_BASE")?, env: env.clone(), rate_limited: AtomicBool::new(false), gh_missing: AtomicBool::new(false) })
+        Ok(Fetcher { base: base("SKILLS_INSTALLER_FETCH_BASE")?, net: base("SKILLS_INSTALLER_NET_BASE")?, env: env.clone(), rate_limited: AtomicBool::new(false), gh_missing: AtomicBool::new(false) })
     }
     /// Whether a test's stand-in answers for GitHub: it serves tarballs, not git.
     pub fn stand_in(&self) -> bool { self.base.is_some() }

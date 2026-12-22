@@ -1,4 +1,4 @@
-// Opt-in: SKILL_STACK_E2E=1 node --test tests/config.e2e.ts
+// Opt-in: SKILLS_INSTALLER_E2E=1 node --test tests/config.e2e.ts
 // `config` with the same words, over the same files, in this CLI and the real one.
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

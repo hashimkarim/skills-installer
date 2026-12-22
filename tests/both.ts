@@ -1,16 +1,16 @@
-// Runs the same arguments through skill-stack and the real skills CLI, each in
+// Runs the same arguments through skills-installer and the real skills CLI, each in
 // its own throwaway HOME, and compares what they print and what they leave.
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { BIN, envOf, exec, home, realPackage, said, snapshot } from "./lib.ts";
 
-export const opts = { skip: process.env.SKILL_STACK_E2E !== "1" && "set SKILL_STACK_E2E=1 to run", timeout: 15 * 60_000 };
+export const opts = { skip: process.env.SKILLS_INSTALLER_E2E !== "1" && "set SKILLS_INSTALLER_E2E=1 to run", timeout: 15 * 60_000 };
 export const AGENTS = [".claude", ".codex", ".gemini", ".cursor"];
 const CREDENTIALS = Object.fromEntries(["GITHUB_TOKEN", "GH_TOKEN", "GH_CONFIG_DIR"].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
 type Env = NodeJS.ProcessEnv;
 /** With a stand-in for the web, no credentials: `gh` would take them to the real one. */
-const env = (h: string, extra: Env = {}) => envOf(h, { DISABLE_TELEMETRY: "1", ...(extra.SKILL_STACK_NET_BASE ? {} : CREDENTIALS), ...extra });
+const env = (h: string, extra: Env = {}) => envOf(h, { DISABLE_TELEMETRY: "1", ...(extra.SKILLS_INSTALLER_NET_BASE ? {} : CREDENTIALS), ...extra });
 export const theirs = async (h: string, cwd: string, args: string[], extra?: Env) => exec(process.execPath, [join(await realPackage(), "bin", "cli.mjs"), ...args], cwd, env(h, extra));
 export const ours = (h: string, cwd: string, args: string[], extra?: Env) => exec(BIN, args, cwd, env(h, extra));
 

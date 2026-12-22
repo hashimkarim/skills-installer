@@ -36,7 +36,7 @@ pub fn get(url: &str, ask: &Ask) -> Result<Response, Failed> {
     for _ in 0..=20 {
         if !matches!(at.scheme(), "http" | "https") { return Err(Failed::Unreachable) }
         let left = ask.limit.checked_sub(start.elapsed()).filter(|d| !d.is_zero()).ok_or(Failed::TimedOut)?;
-        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).proxy(None).timeout_global(Some(left)).user_agent("skill-stack").build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).proxy(None).timeout_global(Some(left)).user_agent("skills-installer").build().into();
         let to = (ask.route)(&at);
         let mut req = agent.get(to.as_str());
         if !ask.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) { req = req.header("accept", "*/*") }

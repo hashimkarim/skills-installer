@@ -1,5 +1,5 @@
-// Opt-in, real network: SKILL_STACK_E2E=1 node --test tests/parity.e2e.ts
-// The same arguments to skill-stack and to the real skills CLI, each in its own
+// Opt-in, real network: SKILLS_INSTALLER_E2E=1 node --test tests/parity.e2e.ts
+// The same arguments to skills-installer and to the real skills CLI, each in its own
 // throwaway HOME, must end with the same exit code and leave the same files,
 // modes, links and locks (times aside). A command is ported when it has a case
 // here. Repos made up for a case are real git repos on this machine, which git

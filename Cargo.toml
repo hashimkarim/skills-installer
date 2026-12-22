@@ -1,5 +1,5 @@
 [package]
-name = "skill-stack"
+name = "skills-installer"
 description = "A Rust port of the skills CLI: install agent skills with no Node."
 version = "0.1.0"
 edition = "2024"

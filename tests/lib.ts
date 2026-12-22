@@ -12,9 +12,9 @@ import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 
 export const ROOT = resolve(import.meta.dirname, "..");
 /** The binary under test. */
-export const BIN = resolve(process.env.SKILL_STACK_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skills.exe" : "skills"));
+export const BIN = resolve(process.env.SKILLS_INSTALLER_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skills.exe" : "skills"));
 
-const TMP = mkdtempSync(join(tmpdir(), "skill-stack-"));
+const TMP = mkdtempSync(join(tmpdir(), "skills-installer-"));
 /** A case may have left a folder nothing can be taken out of. */
 const open = (dir: string) => { chmodSync(dir, 0o700); for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) open(join(dir, e.name)); };
 process.on("exit", () => { open(TMP); rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }); });
