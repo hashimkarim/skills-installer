@@ -75,6 +75,10 @@ run("with no commits in the lock", ["update", "-g", "-p"], { at: () => calm, cha
 run("with sources it can't fetch", ["update", "-g", "-p"], { change: (h) => { for (const f of [GLOBAL, LOCAL]) edit(h, f, (s) => { s.one.source = "made-up/lost"; s.one.sourceUrl = "https://github.com/made-up/lost.git"; s.two.sourceType = "gitlab"; delete s.two.sourceUrl; s.moved.sourceType = "local"; s.gone.sourceType = "node_modules"; }); } });
 run("with a mode in the lock", ["update", "-g", "-p"], { change: (h) => { for (const f of [GLOBAL, LOCAL]) edit(h, f, (s) => { s.one.installMode = "copy"; s.moved.installMode = "symlink"; }); } });
 run("a skill renamed when it was installed", ["update", "-g", "-p"], { change: (h) => { for (const f of [GLOBAL, LOCAL]) edit(h, f, (s) => { s.first = { ...s.one, skillName: "one" }; delete s.one; }); } });
+for (const more of [[], ["one"]]) for (const shared of [true, false]) run(`where Eve has it as one file${shared ? "" : " and nobody else"}`, ["update", ...more, "-p"], { where: ["project"], change: (h) => {
+  write(h, { "proj/agent/agent.ts": "", "proj/agent/skills/one.md": skillMd("one", "old"), "proj/package.json": '{"dependencies":{"eve":"1"}}' });
+  if (!shared) for (const d of [".agents/skills", ".claude/skills"]) rmSync(join(h, "proj", d, "one"), { recursive: true, force: true });
+} });
 run("where Eve's subagents have it", ["update", "-p"], { where: ["project"], change: (h) => { write(h, { "proj/agent/subagents/a/x": "", "proj/agent/agent.ts": "", "proj/package.json": '{"dependencies":{"eve":"1"}}' }); edit(h, LOCAL, (s) => { s.one.subagents = ["", "a"]; }); } });
 run("with a broken lock", ["update", "-g"], { where: ["home"], change: (h) => write(h, { [GLOBAL]: "{" }) });
 run("with a broken lock", ["check", "-p"], { where: ["project"], change: (h) => write(h, { [LOCAL]: "{" }) });

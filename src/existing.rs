@@ -72,7 +72,8 @@ impl Places {
             Ok(out)
         };
         if let Some(name) = name {
-            let own = |t: &Target| -> R<bool> { Ok(copy_at(&t.path(cx, false, name)?, root).is_some()) };
+            // `hasOwnCanonicalSkill`: Eve may have it as one file.
+            let own = |t: &Target| -> R<bool> { let p = t.path(cx, false, name)?; let one = format!("{p}.md"); Ok(copy_at(&p, root).is_some() || t.agent.eve && fs::symlink_metadata(&one).is_ok_and(|m| m.is_file()) && contained(&one, root).is_some()) };
             if mode != Some(Mode::Copy) && self.shared(cx, global, name, root)? {
                 let mut list: Vec<&'static Agent> = agents::find("universal").into_iter().collect();
                 if root.is_some() { for a in &eves { if subs.is_some() || own(&Target::from(*a))? { list.push(a) } } }
