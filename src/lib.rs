@@ -2,22 +2,28 @@
 //! what isn't yet, is in docs/parity.md.
 
 mod agents;
+mod blob;
 mod discover;
 mod fetch;
 mod fs;
+mod git;
+mod http;
 mod js;
 mod json;
 mod locks;
 mod ops;
+mod parse;
+#[macro_use]
 mod pat;
 mod path;
 mod place;
+mod resolve;
 mod run;
 mod source;
 mod yaml;
 
 pub use fs::{Error, R};
-pub use ops::{add, list, update, Listed};
+pub use ops::{add, add_from, list, list_from, update, Listed};
 pub use run::Env;
 
 /// Whether `repo` is `owner/name` and `pin` a full commit: what `add` and `list` take.

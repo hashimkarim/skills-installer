@@ -1,13 +1,13 @@
-//! Finding skills in a downloaded repo, as skills@1.11.0's `discoverSkills`
-//! does with no subpath. Directory listings are sorted by name, as Node's
+//! Finding skills in a folder, as skills@1.11.0's `discoverSkills` does. Directory listings are sorted by name, as Node's
 //! `readdir` (libuv's scandir) returns them.
 
 use std::fs;
 use std::path::Path;
 
+use crate::fs::{real, R};
 use crate::json::{Json, Obj};
 use crate::path::{basename, normalize, relative, resolve};
-use crate::join;
+use crate::{bail, join};
 
 use crate::{agents, yaml};
 
@@ -20,6 +20,10 @@ pub struct Skill {
     /// `SKILL.md`, or the other casing it was found under.
     pub skill_md: String,
     pub plugin_name: Option<String>,
+    /// `metadata.internal`: shown and matched by patterns only when asked for.
+    pub internal: bool,
+    /// Its SKILL.md's path in the repo, when it came from a skills.sh snapshot.
+    pub repo_path: Option<String>,
 }
 
 pub struct Entry { pub name: String, pub is_dir: bool, pub is_link: bool, pub is_file: bool }
@@ -34,7 +38,6 @@ pub fn entries(dir: &str) -> Option<Vec<Entry>> {
     Some(out)
 }
 
-fn real(p: &str) -> Option<String> { fs::canonicalize(p).ok().map(|p| p.to_string_lossy().into_owned()) }
 fn is_file_following(p: &str) -> bool { fs::metadata(p).is_ok_and(|m| m.is_file()) }
 
 /// `findSkillMdInEntries`: `SKILL.md` itself, else the smallest other casing.
@@ -87,7 +90,7 @@ pub fn sanitize_metadata(s: &str) -> String {
 /// Why a SKILL.md was skipped, printed as the tool's warning.
 fn skipped(path: &str, why: &str) -> Option<Skill> { eprintln!("⚠ Skipped {} — {}", sanitize_metadata(path), sanitize_metadata(why)); None }
 
-fn internal(meta: Option<&Json>) -> bool {
+pub fn is_internal(meta: Option<&Json>) -> bool {
     meta.and_then(Json::as_obj).and_then(|m| m.get("internal")).is_some_and(|v| matches!(v, Json::Bool(true)) || matches!(v.as_str(), Some("true" | "1")))
 }
 
@@ -105,10 +108,11 @@ fn parse_skill_md(path: &str, include_internal: bool) -> Option<Skill> {
     let (name, description) = (sanitize_metadata(name), sanitize_metadata(desc));
     let empty: Vec<&str> = [("name", &name), ("description", &description)].into_iter().filter(|(_, v)| v.is_empty()).map(|(k, _)| k).collect();
     if !empty.is_empty() { return skipped(path, &format!("empty required frontmatter field(s): {}", empty.join(", "))) }
-    if internal(data.get("metadata")) && !include_internal && !internal_from_env() { return None }
-    Some(Skill { name, description, path: crate::path::dirname(path), skill_md: basename(path), plugin_name: None })
+    let internal = is_internal(data.get("metadata"));
+    if internal && !include_internal && !internal_from_env() { return None }
+    Some(Skill { name, description, path: crate::path::dirname(path), skill_md: basename(path), plugin_name: None, internal, repo_path: None })
 }
-fn internal_from_env() -> bool { matches!(std::env::var("INSTALL_INTERNAL_SKILLS").as_deref(), Ok("1" | "true")) }
+pub fn internal_from_env() -> bool { matches!(std::env::var("INSTALL_INTERNAL_SKILLS").as_deref(), Ok("1" | "true")) }
 
 fn contained(base: &str, target: &str) -> bool { let (b, t) = (normalize(&resolve(&[base])), normalize(&resolve(&[target]))); t == b || t.starts_with(&format!("{b}{}", std::path::MAIN_SEPARATOR)) }
 
@@ -169,9 +173,10 @@ fn plugin_groups(base: &str) -> Vec<(String, String)> {
     }
     out
 }
-/// `getSkillsShSearchDirs` and `parseSkillsShPaths`.
-fn skills_sh_dirs(base: &str) -> Vec<String> {
-    let Some(cfg) = contained_json(base, "skills.sh.json") else { return vec![] };
+/// `getSkillsShSearchDirs`.
+fn skills_sh_dirs(base: &str) -> Vec<String> { contained_json(base, "skills.sh.json").map(|c| skills_sh_paths(&c)).unwrap_or_default().iter().map(|d| join!(base, d)).collect() }
+/// `parseSkillsShPaths`.
+pub fn skills_sh_paths(cfg: &Json) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in cfg.get("paths").and_then(Json::as_arr).unwrap_or(&[]) {
         let Some(e) = e.as_str().filter(|e| e.starts_with("./") && !e.contains('\\')) else { continue };
@@ -180,7 +185,7 @@ fn skills_sh_dirs(base: &str) -> Vec<String> {
         if n.is_empty() || n == "." || n == ".." || n.starts_with("../") || n.starts_with('/') { continue }
         if !out.iter().any(|x| x == n) { out.push(n.into()) }
     }
-    out.into_iter().map(|d| join!(base, d)).collect()
+    out
 }
 fn posix_normalize(p: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -210,24 +215,27 @@ pub fn normalize_name(n: &str) -> String {
 }
 
 const STANDARD_DIRS: [&str; 4] = ["skills", "skills/.curated", "skills/.experimental", "skills/.system"];
-const CONTAINER_SKIP: [&str; 3] = ["node_modules", ".git", "__pycache__"];
+pub const CONTAINER_SKIP: [&str; 3] = ["node_modules", ".git", "__pycache__"];
 const SKIP: [&str; 5] = ["node_modules", ".git", "__pycache__", "dist", "build"];
 
 struct Candidate { md: String, real: Option<String> }
 
 pub struct Options { pub full_depth: bool, pub include_internal: bool }
 
-/// `discoverSkills(base)`.
-pub fn discover(base: &str, opts: &Options) -> Vec<Skill> {
-    let real_base = real(base);
+/// `discoverSkills(top, subpath)`: only what is under `subpath`, when there is one.
+pub fn discover(top: &str, subpath: Option<&str>, opts: &Options) -> R<Vec<Skill>> {
+    if let Some(p) = subpath && !contained(top, &join!(top, p)) { bail!("Invalid subpath: \"{p}\" resolves outside the repository directory. Subpath must not contain \"..\" segments that escape the base path.") }
+    let at = subpath.map_or_else(|| top.to_string(), |p| join!(top, p));
+    let base = at.as_str();
+    let real_base = real(top);
     let within = |t: &str| real_base.as_deref().is_some_and(|b| t == b || t.starts_with(&format!("{b}{}", std::path::MAIN_SEPARATOR)));
-    let locked = source_locked_names(base);
+    let locked = source_locked_names(top);
     let groups = plugin_groups(base);
     let project_dirs = agents::project_dirs();
     let enhance = |mut s: Skill| { let key = resolve(&[&s.path]); s.plugin_name = groups.iter().find(|(d, _)| *d == key).map(|(_, n)| n.clone()); s };
     let installed_here = |s: &Skill| {
         if locked.is_empty() { return false }
-        let rel = relative(base, &s.path).replace('\\', "/");
+        let rel = relative(top, &s.path).replace('\\', "/");
         let rel = rel.split('/').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("/");
         if !project_dirs.iter().any(|d| rel == *d || rel.starts_with(&format!("{d}/"))) { return false }
         locked.contains(&normalize_name(&s.name)) || locked.contains(&normalize_name(&basename(&s.path)))
@@ -243,7 +251,7 @@ pub fn discover(base: &str, opts: &Options) -> Vec<Skill> {
             if let Some(s) = parse_skill_md(&p, opts.include_internal) && !installed_here(&s) {
                 names.push(s.name.clone());
                 skills.push(enhance(s));
-                if !opts.full_depth { return skills }
+                if !opts.full_depth { return Ok(skills) }
             }
         }
     }
@@ -315,7 +323,7 @@ pub fn discover(base: &str, opts: &Options) -> Vec<Skill> {
         walk(base, 0, &mut all);
         register(all.into_iter().map(candidate).collect(), &mut skills);
     }
-    skills
+    Ok(skills)
 }
 
 /// `filterSkills`: case-insensitive name matches, else normalised ones; in discovery order.

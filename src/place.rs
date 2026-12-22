@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use crate::fs::R;
+use crate::fs::{real, R};
 use crate::path::{dirname, relative, resolve};
 use crate::{bail, join};
 
@@ -77,7 +77,6 @@ fn skips_agent_dir(a: &Agent, global: bool, cwd: &str) -> bool {
     fs::metadata(join!(cwd, root)).is_err()
 }
 
-fn real(p: &str) -> Option<String> { fs::canonicalize(p).ok().map(|p| p.to_string_lossy().into_owned()) }
 fn safe(base: &str, target: &str) -> bool {
     let (b, t) = (crate::path::normalize(&resolve(&[base])), crate::path::normalize(&resolve(&[target])));
     t == b || t.starts_with(&format!("{b}{}", std::path::MAIN_SEPARATOR))

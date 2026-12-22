@@ -6,7 +6,7 @@ use std::fs;
 
 use sha2::{Digest, Sha256};
 
-use crate::fs::R;
+use crate::fs::{real, R};
 use crate::json::{Json, Obj};
 use crate::run::Env;
 use crate::{bail, join, obj};
@@ -32,7 +32,7 @@ fn sorted(v: &Json) -> Json {
 }
 /// `writeLockFile`: sorted, and atomic.
 fn write(path: &str, lock: &Json) -> R<()> {
-    let target = fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
+    let target = real(path).unwrap_or_else(|| path.to_string());
     let mut suffix = [0u8; 6];
     let _ = getrandom::fill(&mut suffix);
     let tmp = format!("{target}.{}.{}.tmp", std::process::id(), suffix.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -110,7 +110,7 @@ pub fn files(dir: &str, root: &str) -> Vec<File> {
             let rel = format!("{prefix}{}", e.name);
             let (mut is_dir, mut child_real) = (e.is_dir, join!(real_dir, e.name));
             if e.is_link {
-                let Some(t) = fs::canonicalize(&full).ok().map(|p| p.to_string_lossy().into_owned()) else { continue };
+                let Some(t) = real(&full) else { continue };
                 if !allowed_link(root, &t) { continue }
                 is_dir = fs::metadata(&t).is_ok_and(|m| m.is_dir());
                 if is_dir && matches!(e.name.as_str(), ".git" | "__pycache__" | "__pypackages__") { continue }
@@ -120,7 +120,7 @@ pub fn files(dir: &str, root: &str) -> Vec<File> {
         }
         ancestors.pop();
     }
-    let real_dir = fs::canonicalize(dir).map_or_else(|_| dir.to_string(), |p| p.to_string_lossy().into_owned());
+    let real_dir = real(dir).unwrap_or_else(|| dir.to_string());
     let mut out = Vec::new();
     walk(dir, &real_dir, "", root, &mut Vec::new(), &mut out);
     out

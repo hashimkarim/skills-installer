@@ -7,12 +7,14 @@ use skill_stack::{Env, Error, R};
 
 const USAGE: &str = "skill-stack: a Rust port of the skills CLI (work in progress)
 
-  skill-stack add https://github.com/OWNER/REPO/tree/COMMIT -s NAME... -y [-g | -p]
-  skill-stack add https://github.com/OWNER/REPO/tree/COMMIT -l
+  skill-stack add SOURCE [-s NAME...] -y [-g | -p]
+  skill-stack add SOURCE -l
   skill-stack update NAME -g -y
   skill-stack --version
 
-COMMIT is a full 40-character commit. For anything else, use npx skills.";
+SOURCE is a GitHub repo: owner/repo, owner/repo@skill, owner/repo/path/to/skill,
+any of them with #branch-or-tag, or a github.com URL. For anything else, use
+npx skills.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,28 +62,18 @@ fn home(env: &Env) -> R<String> {
     env.some(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(String::from).ok_or_else(|| Error::from("no home folder is set"))
 }
 
-/// `https://github.com/OWNER/REPO/tree/COMMIT`, the one source form ported so far.
-fn source(words: &[String]) -> R<(String, String)> {
-    let [url] = words else { return Err(USAGE.into()) };
-    let parts: Vec<&str> = url.strip_prefix("https://github.com/").unwrap_or("").split('/').collect();
-    match parts[..] {
-        [owner, repo, "tree", pin] if skill_stack::is_source(&format!("{owner}/{repo}"), pin) => Ok((format!("{owner}/{repo}"), pin.into())),
-        _ => Err(format!("{url} isn't a source this supports yet: give https://github.com/OWNER/REPO/tree/COMMIT, or use npx skills").into()),
-    }
-}
-
 fn add(args: &[String]) -> R<()> {
     let f = flags(args, true)?;
-    let (repo, pin) = source(&f.words)?;
+    // The tool reads the first source and passes over the rest.
+    let Some(from) = f.words.first() else { return Err(format!("Missing required argument: source\n\n{USAGE}").into()) };
     let env = Env::of_process();
     if f.list {
-        for s in skill_stack::list(&env, &repo, &pin)? { println!("{}\n  {}", s.name, s.description) }
+        for s in skill_stack::list_from(&env, from, &f.skills)? { println!("{}\n  {}", s.name, s.description) }
         return Ok(());
     }
-    if f.skills.is_empty() || !f.yes { return Err("choosing skills interactively isn't supported yet: name them with -s, and pass -y".into()) }
-    if f.skills.iter().any(|s| s.contains(['*', '?', '[', ']', '{', '}', '(', ')', '!'])) { return Err("-s patterns aren't supported yet: give whole names".into()) }
+    if !f.yes { return Err("choosing skills interactively isn't supported yet: pass -y, and name skills with -s".into()) }
     let project = if f.global { None } else { Some(std::env::current_dir().map_err(|e| Error::from(format!("no working folder: {e}")))?.to_string_lossy().into_owned()) };
-    skill_stack::add(&home(&env)?, &env, &repo, &pin, &f.skills, project.as_deref(), true)
+    skill_stack::add_from(&home(&env)?, &env, from, &f.skills, project.as_deref(), true)
 }
 
 fn update(args: &[String]) -> R<()> {
