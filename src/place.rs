@@ -41,7 +41,7 @@ impl Target {
     pub fn installed(&self, cx: &Cx, global: bool, skill: &str) -> bool { (!global || self.agent.has_global()) && self.path(cx, global, skill).is_ok_and(|p| exists(&p)) }
 }
 fn inside(base: String, skill: &str) -> R<String> { let p = join!(base, folder_name(skill)); if safe(&base, &p) { Ok(p) } else { Err(coded!(SKILLS_UNSAFE_SKILL_NAME, "{UNSAFE}")) } }
-const UNSAFE: &str = "Invalid skill name: potential path traversal detected";
+pub const UNSAFE: &str = "Invalid skill name: potential path traversal detected";
 /// `getCanonicalPath`.
 pub fn canonical(cx: &Cx, global: bool, skill: &str) -> R<String> { inside(canonical_root(cx.base(global)), skill) }
 
@@ -151,6 +151,8 @@ fn write_copy(s: &Skill, dest: &str, agent: &Agent) -> R<()> {
     crate::fs::mkdirs(dest)?;
     copy_dir(&s.path, dest, &Copying { root: &root, agent, whole: s.whole }, &mut Vec::new())
 }
+/// The skill's files copied to `dest`, for no agent in particular.
+pub fn copy(s: &Skill, dest: &str) -> R<()> { copy_dir(&s.path, dest, &Copying { root: &s.root(), agent: &crate::agents::all()[0], whole: s.whole }, &mut Vec::new()) }
 /// `rm(path, { recursive: true, force: true })`.
 pub fn remove(p: &str) -> R<()> {
     let gone = match fs::symlink_metadata(p) { Ok(m) if m.is_dir() => fs::remove_dir_all(p), Ok(_) => fs::remove_file(p).or_else(|e| fs::remove_dir(p).map_err(|_| e)), Err(e) => Err(e) };

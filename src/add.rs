@@ -80,8 +80,10 @@ fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
 /// `includesNamedInternalSkills`.
 pub fn names_internal(l: Option<&[String]>) -> bool { l.is_some_and(|l| !l.iter().any(|n| n == "*") && l.iter().any(|n| !glob::is_pattern(n))) }
 fn no_match(asked: &[String], there: &[String]) -> Error {
-    coded!(SKILLS_NO_MATCHING_SKILLS, "No matching skills found for: {}", asked.join(", ")).fix(if there.is_empty() { String::new() } else { format!("Available skills:\n{}", there.iter().map(|n| format!("  - {n}")).collect::<Vec<_>>().join("\n")) })
+    coded!(SKILLS_NO_MATCHING_SKILLS, "No matching skills found for: {}", asked.join(", ")).fix(available(there))
 }
+/// `availableSkills`.
+pub fn available(names: &[String]) -> String { if names.is_empty() { String::new() } else { format!("Available skills:\n{}", names.iter().map(|n| format!("  - {n}")).collect::<Vec<_>>().join("\n")) } }
 fn no_agents() -> Error { coded!(SKILLS_NO_TARGET_AGENTS, "No allowed agents to target.").fix("Name agents that config.agents allows, or widen config.agents.include.") }
 /// `gitCloneDiagnostics.is`.
 pub fn from_clone(e: &Error) -> bool { matches!(e.code, "SKILLS_UNSUPPORTED_GIT_TRANSPORT" | "SKILLS_GIT_CLONE_TIMEOUT" | "SKILLS_GIT_AUTH_FAILED" | "SKILLS_GIT_SAML_SSO_BLOCKED" | "SKILLS_GIT_CLONE_FAILED") }

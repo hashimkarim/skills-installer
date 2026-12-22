@@ -106,6 +106,8 @@ pub enum NoBlob { NoTree(&'static str), Other }
 /// Picks among the skills a repo holds; None sends the whole install to a clone.
 pub type Pick<'a> = &'a dyn Fn(&[Skill]) -> Option<Vec<Skill>>;
 
+/// Whether its owner is one whose snapshots are used.
+pub fn owner_allowed(s: &Source) -> bool { s.kind == Kind::Github && s.owner_repo().is_some_and(|r| OWNERS.contains(&r.to_lowercase().split('/').next().unwrap_or(""))) }
 pub fn applies(s: &Source) -> bool {
     s.kind == Kind::Github && s.owner_repo().is_some_and(|r| { let r = r.to_lowercase(); r == SELF_HOSTED.0 || OWNERS.contains(&r.split('/').next().unwrap_or("")) })
 }

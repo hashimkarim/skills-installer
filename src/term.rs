@@ -13,15 +13,17 @@ pub enum Event { Key(Key), /** The terminal changed size. */ Resized, /** Nothin
 pub struct Keys { raw: Option<sys::Mode>, waiting: VecDeque<Key>, size: Option<(usize, usize)>, /** How long an escape may be the start of something longer. */ escape: Duration }
 impl Keys {
     pub fn new(escape: Duration) -> Self { Keys { raw: sys::raw(), waiting: VecDeque::new(), size: crate::ui::size(), escape } }
-    pub fn next(&mut self) -> Event {
+    pub fn next(&mut self) -> Event { loop { if let Some(e) = self.within(Duration::from_millis(150)) { return e } } }
+    /// What comes in that time, if anything does.
+    pub fn within(&mut self, time: Duration) -> Option<Event> {
         loop {
-            if let Some(k) = self.waiting.pop_front() { return Event::Key(k) }
-            if !sys::ready(Duration::from_millis(150)) {
+            if let Some(k) = self.waiting.pop_front() { return Some(Event::Key(k)) }
+            if !sys::ready(time) {
                 let now = crate::ui::size();
-                if now != self.size { self.size = now; return Event::Resized }
-                continue;
+                if now != self.size { self.size = now; return Some(Event::Resized) }
+                return None;
             }
-            let Some(mut bytes) = sys::read() else { return Event::End };
+            let Some(mut bytes) = sys::read() else { return Some(Event::End) };
             // The rest of a sequence, or of a letter, that is still on its way.
             while unfinished(&bytes) && sys::ready(self.escape) { match sys::read() { Some(more) => bytes.extend(more), None => break } }
             self.waiting = parse(&String::from_utf8_lossy(&bytes)).into();

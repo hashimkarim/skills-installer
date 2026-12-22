@@ -6,7 +6,7 @@ use crate::fs::{Error, R};
 use crate::prompt::NobodyThere;
 use crate::run::Env;
 use crate::ui::{self, sgr};
-use crate::{add, coded, config_command, install, list, remove, sync, update};
+use crate::{add, coded, config_command, find, init, install, list, remove, sync, update, use_command};
 
 fn painted(text: &str) -> String {
     let mut t = text.to_string();
@@ -74,7 +74,25 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
         }
         "remove" | "rm" | "r" => { let (names, o) = remove::parse(rest)?; let c = config(cx, rest, o.no_config, o.no_telemetry, None)?; remove::run(cx, names, o, &c) }
         "config" => config_command::run(cx, rest),
-        "find" | "search" | "f" | "s" | "init" | "use" => Err(later(cmd)),
+        "find" | "search" | "f" | "s" => {
+            let (o, errors) = find::parse(rest);
+            if errors.is_empty() {
+                config(cx, rest, false, false, None)?;
+                if person { logo(); ui::line("") }
+            }
+            find::run(cx, &o, &errors)
+        }
+        "init" => {
+            let name = init::parse(rest)?;
+            if person { logo() }
+            ui::line("");
+            init::run(cx, name.as_deref())
+        }
+        "use" => {
+            let (words, o, errors) = use_command::parse(rest);
+            let c = config(cx, rest, o.no_config, false, o.audit)?;
+            use_command::run(cx, &words, &o, &errors, &c)
+        }
         "experimental_install" => restore(cx, rest),
         "sync" | "experimental_sync" => {
             let mut o = sync::parse(rest)?;
@@ -98,4 +116,3 @@ fn restore(cx: &mut Cx, args: &[String]) -> R<()> {
     if cx.caller().is_none() { logo() }
     install::run(cx, &o, &c)
 }
-fn later(cmd: &str) -> Error { format!("{cmd} isn't supported yet; use npx skills {cmd}").into() }

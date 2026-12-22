@@ -231,6 +231,21 @@ test("sync links what packages ship, and takes away only what it put there", asy
   assert.deepEqual(lock(join(cwd, "skills-lock.json")).skills, {});
 });
 
+test("a new skill starts from a template, and one that is there stays", async () => {
+  const h = home(), cwd = temp("project"), go = (...args: string[]) => run(h, "http://127.0.0.1:9", args, { cwd });
+  ok(await go("init", "true"));
+  const md = readFileSync(join(cwd, "true", "SKILL.md"), "utf8");
+  assert.match(md, /^---\nname: "true"\n/);
+  writeFileSync(join(cwd, "true", "SKILL.md"), "mine");
+  assert.match(ok(await go("init", "true")), /already exists/);
+  assert.equal(readFileSync(join(cwd, "true", "SKILL.md"), "utf8"), "mine");
+  const r = await go("use", "./true");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /SKILLS_NO_VALID_SKILLS/);
+  writeFileSync(join(cwd, "true", "SKILL.md"), md);
+  assert.ok(ok(await go("use", "./true")).includes(`<SKILL.md>\n${md}\n</SKILL.md>`));
+});
+
 test("a setting written to the project's file is the one used, and what can't be used is refused", async () => {
   const h = home(), cwd = temp("project"), go = (...args: string[]) => run(h, "http://127.0.0.1:9", args, { cwd });
   writeFileSync(join(cwd, "skills.config.yaml"), "# mine\nmode: symlink # why\n");

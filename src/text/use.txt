@@ -1,0 +1,15 @@
+Usage: skills use <source>[@<skill>] [options]
+
+Generate a prompt for using one skill without installing it.
+
+Options:
+  -s, --skill <skill>   Select the skill to use
+  -a, --agent <agent>   Start one supported agent interactively ({AGENTS})
+  --full-depth          Search nested directories like skills add --full-depth
+  --bypass-audit        Skip skills.sh security audit checks
+  -h, --help            Show this help message
+
+Examples:
+  skills use vercel-labs/agent-skills@web-design-guidelines | claude
+  skills use vercel-labs/agent-skills --skill web-design-guidelines --agent claude-code
+  skills use vercel-labs/agent-skills@web-design-guidelines --agent codex
