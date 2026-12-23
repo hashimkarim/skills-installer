@@ -6,7 +6,7 @@ use crate::fs::{Error, R};
 use crate::prompt::NobodyThere;
 use crate::run::Env;
 use crate::ui::{self, sgr};
-use crate::{add, coded, config_command, find, init, install, list, remove, sync, update, use_command};
+use crate::{add, coded, config_command, find, init, install, list, remove, sync, telemetry, update, use_command};
 
 fn painted(text: &str) -> String {
     let mut t = text.to_string();
@@ -31,7 +31,10 @@ pub fn run() -> i32 {
 fn start(args: &[String], env: &Env) -> R<()> {
     let home = env.some(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or_else(|| Error::from("no home folder is set"))?;
     let cwd = std::env::current_dir().map_err(|e| Error::from(format!("no working folder: {e}")))?;
-    dispatch(&mut Cx::new(home, &cwd.to_string_lossy(), env)?, args)
+    let mut cx = Cx::new(home, &cwd.to_string_lossy(), env)?;
+    let done = dispatch(&mut cx, args);
+    telemetry::send(&cx);
+    done
 }
 
 /// `loadCliConfig`.

@@ -29,6 +29,12 @@ pub struct Ask<'a> {
     pub route: &'a dyn Fn(&Url) -> Url,
 }
 
+/// One try, no redirects, and no word of how it went.
+pub fn post(url: &str, json: &str, limit: Duration) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).proxy(None).timeout_global(Some(limit)).user_agent("skills-installer").build().into();
+    let _ = agent.post(url).header("content-type", "application/json").send(json);
+}
+
 pub fn get(url: &str, ask: &Ask) -> Result<Response, Failed> {
     let start = Instant::now();
     let mut at = Url::parse(url).map_err(|_| Failed::Unreachable)?;

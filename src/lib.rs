@@ -53,6 +53,7 @@ mod shipped;
 mod source;
 mod sync;
 mod targets;
+mod telemetry;
 mod term;
 mod ui;
 mod update;

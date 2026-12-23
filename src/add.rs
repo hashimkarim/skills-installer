@@ -19,7 +19,7 @@ use crate::resolve::{on_disk, resolve, Want};
 use crate::targets::{self, cancelled, Asked};
 use crate::ui::{self, pc, Spinner};
 use crate::wellknown::{self, Site};
-use crate::{audit, batch, coded, gitignore, glob, js, locks, notion, obj};
+use crate::{audit, batch, coded, gitignore, glob, js, locks, notion, obj, telemetry};
 
 const SPEC: [Opt; 26] = [
     flag_s("global", 'g'), flag_s("project", 'p'), flag_s("yes", 'y'), flag_s("list", 'l'), flag("all"),
@@ -313,6 +313,9 @@ impl Add<'_> {
                 let put: Vec<Put> = landed.iter().filter_map(|s| Some(Put { hash: hashes.iter().find(|(n, _)| *n == s.name)?.1.clone(), subagents: record::subagents(&done, &s.name), skill: s.clone() })).collect();
                 record::project_or_say(cx, &src, &found, &put, Extra { via: None, mode: kept_mode });
             }
+        }
+        if src.kind == Kind::Github && let Some(r) = &repo {
+            for s in &landed { telemetry::count(cx, "install", r, s.source_name(), done.iter().filter(|d| d.ok() && !d.skipped && d.skill == s.display()).map(|d| d.target.agent.id.to_string()).collect()) }
         }
         if self.ignores() && !landed.is_empty() && !to.global { output::ignore(cx, &done) }
         if json {

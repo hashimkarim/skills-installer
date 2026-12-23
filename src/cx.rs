@@ -28,6 +28,7 @@ pub struct Cx {
     pub config_home: String,
     pub f: Fetcher,
     pub audit: Audit,
+    pub counts: crate::telemetry::Counts,
     pub submodules: Submodules,
     /// `wellKnown.maxIndexSize`, in bytes.
     pub max_index: Option<u64>,
@@ -38,7 +39,7 @@ pub struct Cx {
 impl Cx {
     pub fn new(home: &str, cwd: &str, env: &Env) -> R<Self> {
         let config_home = trimmed(env, "XDG_CONFIG_HOME").unwrap_or_else(|| join!(home, ".config"));
-        Ok(Cx { env: env.clone(), home: home.into(), cwd: cwd.into(), config_home, f: Fetcher::new(env)?, audit: Audit::default(), submodules: Submodules::default(), max_index: None, repos: Mutex::default(), caller: OnceLock::new() })
+        Ok(Cx { env: env.clone(), home: home.into(), cwd: cwd.into(), config_home, f: Fetcher::new(env)?, audit: Audit::default(), counts: Default::default(), submodules: Submodules::default(), max_index: None, repos: Mutex::default(), caller: OnceLock::new() })
     }
     /// The variable, trimmed, when that leaves anything.
     pub fn var(&self, name: &str) -> Option<String> { trimmed(&self.env, name) }

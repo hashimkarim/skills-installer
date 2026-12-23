@@ -13,11 +13,14 @@ export class Net {
   /** By host. What no handler answers is a 404. */
   readonly hosts: Record<string, Handler> = {};
   readonly asked: string[] = [];
+  /** What was sent, and where to. */
+  readonly posted: [url: string, body: string][] = [];
   private base = "";
   private readonly server = createServer(async (req, res) => {
     const [, host, rest] = /^\/([^/]+)(.*)$/.exec(req.url ?? "") ?? [];
     const url = new URL(`https://${host}${rest}`);
     this.asked.push(url.href);
+    if (req.method === "POST") { let body = ""; for await (const c of req) body += c; this.posted.push([url.href, body]); }
     const { status = 200, body = "", headers = {} } = (await this.hosts[host]?.(url, req.headers)) ?? { status: 404, body: "{}" };
     const raw = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     res.writeHead(status, headers).end(raw);

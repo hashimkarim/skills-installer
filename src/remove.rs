@@ -12,7 +12,7 @@ use crate::path::{basename, dirname, relative, resolve, SEP};
 use crate::place::{self, canonical_root, folder_name, Target};
 use crate::prompt::{self, Item};
 use crate::ui::{self, pc, Spinner};
-use crate::{coded, join, js, locks, targets};
+use crate::{coded, join, js, locks, targets, telemetry};
 
 const SPEC: [Opt; 10] = [
     flag_s("global", 'g'), flag_s("project", 'p'), flag_s("yes", 'y'), flag("all"), flag_s("quiet", 'q'), flag("no-lockfile"), flag("no-telemetry"), flag("no-config"),
@@ -102,10 +102,15 @@ pub fn run(cx: &Cx, mut names: Vec<String>, mut o: Options, cfg: &Config) -> R<(
         if prompt::confirm(&format!("Are you sure you want to uninstall {} skill(s)?", selected.len()), true) != Some(true) { return Err(cancelled()) }
     }
     sp.start("Removing skills…");
+    let lock = if global { locks::read_global(cx) } else { locks::read_local(&cx.cwd) }.ok();
     let done = remove(cx, &selected, &to, global, keep_lock, o.strict, &mut |m| ui::warning(m))?;
     sp.stop("Removal process complete");
     let (good, bad): (Vec<&Removed>, Vec<&Removed>) = done.iter().partition(|r| r.error.is_none());
     let (kept, gone): (Vec<&Removed>, Vec<&Removed>) = good.iter().partition(|r| !r.kept_by.is_empty());
+    for r in &gone {
+        let entry = lock.as_ref().and_then(|l| l.get("skills")).and_then(|l| l.get(&r.skill));
+        if let Some(e) = entry { telemetry::count_locked(cx, "remove", e, &r.skill, only.clone().unwrap_or_default()) }
+    }
     if !gone.is_empty() { ui::success(pc::green(format!("Successfully removed {} skill(s)", gone.len()))) }
     for r in kept { ui::info(format!("Removed {} from {}; kept canonical copy (still used by {})", sanitize_metadata(&r.skill), to.iter().map(|a| a.name).collect::<Vec<_>>().join(", "), r.kept_by.join(", "))) }
     if !bad.is_empty() {

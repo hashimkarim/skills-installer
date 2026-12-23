@@ -112,6 +112,7 @@ impl Config {
     pub fn apply(&self, cx: &mut Cx, no_telemetry: bool, audit: Option<bool>) {
         let (enabled, exclude) = audit_fields(self.at("audit"));
         let set = |on: Option<bool>, force: bool| Audit { enabled: on, force, exclude: exclude.clone().unwrap_or_default() };
+        cx.counts.on = !no_telemetry && self.flag("telemetry") != Some(false);
         cx.audit = match audit {
             Some(true) => set(Some(true), true),
             Some(false) => set(Some(false), false),

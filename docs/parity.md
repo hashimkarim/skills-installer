@@ -54,7 +54,7 @@ to raw files, and not on to another host when an answer redirects.
 
 | Difference | Why | Ends with |
 |---|---|---|
-| **No telemetry is sent**, by the commands or the library. The options and settings about it are taken, and still decide whether audits are asked for | skills.sh's install counts come from it, so it is the owner's choice | A decision |
+| **The tool's telemetry isn't sent**, by the commands or the library. The options and settings about it are taken: they decide whether audits are asked for, and turn off [this tool's own](telemetry.md) | This tool counts for itself | Stays |
 | Hints and help say `skills …`, not `npx skills …` | There is no npm package | Stays |
 | `--version` says `0.1.0 (matches skills 1.11.0)` | Both numbers matter | Stays |
 | With no `git` to run, a GitHub repo comes from its tarball | The tool fails there. A tarball leaves out submodules and files marked `export-ignore` | Stays |

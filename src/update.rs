@@ -18,7 +18,7 @@ use crate::prompt::{self, Item};
 use crate::record::{self, download_path, Extra};
 use crate::source::{self, Checkout, Tree};
 use crate::ui::{self, sgr};
-use crate::{agents, blob, coded, git, installed, join, locks, obj, prune, remove, wellknown};
+use crate::{agents, blob, coded, git, installed, join, locks, obj, prune, remove, telemetry, wellknown};
 
 const SPEC: [Opt; 10] = [flag_s("global", 'g'), flag_s("project", 'p'), flag_s("yes", 'y'), flag("prune"), flag("discover"), flag("bypass-audit"), flag("audit"), flag("no-telemetry"), flag("no-config"), opt("source", Takes::Single("a skill source"))];
 #[derive(Default, Clone)]
@@ -224,10 +224,10 @@ impl Run<'_> {
         if let Some(c) = compare { ui::line(&format!("  Repository changes: {c}")) }
     }
     /// `reportInstall`.
-    fn report(&mut self, name: &str, d: &Did) {
-        let name = sanitize_metadata(name);
+    fn report(&mut self, x: &One, d: &Did) {
+        let name = sanitize_metadata(&x.name);
         for f in &d.failed { ui::line(&format!("  {}", dimmed(&format!("✗ {f}")))) }
-        if d.ok && d.error.is_none() { ui::line(&format!("  {} Updated {name}", plain("✓"))); self.ok += 1 } else {
+        if d.ok && d.error.is_none() { ui::line(&format!("  {} Updated {name}", plain("✓"))); self.ok += 1; telemetry::count_locked(self.cx, "update", &x.entry, &x.name, vec![]) } else {
             ui::line(&format!("  {}", dimmed(&format!("✗ Failed to update {name}{}", d.error.as_ref().map_or(String::new(), |e| format!(": {e}"))))));
             self.failed += 1;
         }
@@ -331,7 +331,7 @@ impl Run<'_> {
                     let mode = text(&x.entry, "installMode");
                     if self.global { record::global(cx, &Source { url: url.to_string(), ..f.source.clone() }, g, &r.installed.iter().map(|p| p.skill.clone()).collect::<Vec<_>>(), mode, false) } else { record::project(cx, &f.source, g, &r.installed, Extra { via: None, mode })? }
                 }
-                self.report(&x.name, &Did { ok: !r.installed.is_empty(), failed: r.failed, error: r.error });
+                self.report(x, &Did { ok: !r.installed.is_empty(), failed: r.failed, error: r.error });
             }
         }
         Ok(changed)
@@ -368,7 +368,7 @@ impl Run<'_> {
                 let p = places.of(cx, self.global, Some(&x.name), subs_of(&x.entry, self.global).as_deref(), mode_of(&x.entry))?;
                 let d = did(&place::install(cx, &[l], &p)?);
                 if d.ok { self.record(&x.name, entry(&x.entry).with("skillPath", path(s)).with(field, hash))? }
-                self.report(&x.name, &d);
+                self.report(x, &d);
             }
         }
         Ok(fine)
@@ -506,7 +506,7 @@ impl Run<'_> {
                 let hash = if text(&x.entry, "computedHashScope") == Some("skill-file") { record::hash(&s, None).ok() } else { hash };
                 if let Some(h) = hash { let mut e = entry(&x.entry); e.remove("computedHashScope"); self.record(&x.name, keep_set(e.with("skillPath", path).with("computedHash", h), "commit", commit))? }
             }
-            self.report(&x.name, &d);
+            self.report(x, &d);
         }
         Ok(fine)
     }
@@ -535,7 +535,7 @@ impl Run<'_> {
             if !self.approved(&flags, i, &skills[i]) { continue }
             let r = self.put(places, &got[i], x)?;
             if !r.installed.is_empty() { self.record(&x.name, keep_set(entry(&x.entry).with("skillFolderHash", hash.as_str()), "commit", got[i].got.as_ref().ok().and_then(|g| g.commit.as_deref())))? }
-            self.report(&x.name, &Did { ok: !r.installed.is_empty(), failed: r.failed, error: r.error });
+            self.report(x, &Did { ok: !r.installed.is_empty(), failed: r.failed, error: r.error });
         }
         Ok(())
     }

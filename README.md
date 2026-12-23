@@ -7,8 +7,9 @@ files, so you can move between the two in either direction.
 
 It matches skills 1.11.0 in full: every command, option, setting, prompt and
 exported function. [docs/parity.md](docs/parity.md) says how that is checked
-and lists the differences that are left. The main one is that no telemetry
-is sent.
+and lists the differences that are left. The main one is telemetry: nothing
+goes to skills.sh, and this tool's own can be turned off
+([docs/telemetry.md](docs/telemetry.md)).
 
 ```bash
 skills add OWNER/REPO                      # asks which skills, and for which agents
