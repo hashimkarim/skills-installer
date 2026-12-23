@@ -138,7 +138,7 @@ describe("remove, update and sync", { concurrency: 6 }, () => {
   ask("escape at the end", ["remove", "m"], [["Are you sure", ESC]], { prepare });
   ask("by name", ["remove", "m"], [["Are you sure", ENTER]], { prepare });
   ask("nothing there", ["remove"], []);
-  for (const [k, keys] of [["project", [ENTER]], ["global", [DOWN, ENTER]], ["both", [DOWN, DOWN, ENTER]], ["escape", [ESC]], ["ctrl-c", [CTRL_C]]] as const) ask(k, ["update"], [...keys.map((x, i): Step => [i ? "" : "Update scope", x]), ...(k === "escape" || k === "ctrl-c" ? [] : k === "both" ? [["Would you like", "n"], ["Would you like", "y"]] as Step[] : [["Would you like", "y"]] as Step[])], { prepare });
+  for (const [k, keys] of [["project", [ENTER]], ["global", [DOWN, ENTER]], ["both", [DOWN, DOWN, ENTER]], ["escape", [ESC]], ["ctrl-c", [CTRL_C]]] as const) ask(k, ["update"], [...keys.map((x, i): Step => [i ? "" : "Update scope", x]), ...(k === "escape" || k === "ctrl-c" ? [] : k === "both" ? [["Would you like", "n"], ["deleted upstream", "y"]] as Step[] : [["Would you like", "y"]] as Step[])], { prepare });
   ask("no to what is gone", ["update", "-g"], [["Would you like", ENTER]], { prepare });
   ask("escape at what is gone", ["update", "-g"], [["Would you like", ESC]], { prepare });
   ask("by name", ["update", "m"], [["Would you like", ENTER], ["Would you like", ENTER]], { prepare });

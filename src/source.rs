@@ -67,7 +67,7 @@ impl Scratch {
         getrandom::fill(&mut tag).map_err(|e| crate::fs::Error::from(format!("no random name for a temp folder: {e}")))?;
         let dir = join!(std::env::temp_dir().to_string_lossy(), format!("{prefix}{}", tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         new_private_dir(&dir)?;
-        Ok(Scratch(crate::fs::real(&dir).unwrap_or(dir)))
+        Ok(Scratch(dir))
     }
 }
 impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }

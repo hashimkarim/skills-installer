@@ -37,7 +37,7 @@ pub struct Skill {
 }
 impl Skill {
     /// `linkRoot`.
-    pub fn root(&self) -> String { self.link_root.clone().unwrap_or_else(|| real(&self.path).unwrap_or_else(|| self.path.clone())) }
+    pub fn root(&self) -> String { let r = self.link_root.as_ref().unwrap_or(&self.path); real(r).unwrap_or_else(|| r.clone()) }
     /// `getSkillDisplayName`.
     pub fn display(&self) -> &str { &self.name }
     /// `sourceSkillName`: its name where it comes from.

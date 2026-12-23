@@ -32,7 +32,8 @@ before(async () => {
   await lay(generic, [add(["https://git.example.com/team/tools.git", "-s", "g"]), add(["https://git.example.com/team/tools.git", "-s", "g", "--rename", "mine"], true)], web.env);
   await hub.git(U, "mv", "skills/moved", "skills/elsewhere");
   await hub.git(U, "mv", "skills/twin", "skills/twin-a");
-  await hub.git(U, "mv", "skills/cased", "skills/CASED");
+  await hub.git(U, "mv", "skills/cased", "skills/cased-");
+  await hub.git(U, "mv", "skills/cased-", "skills/CASED");
   await hub.commit(U, { "skills/one/SKILL.md": skillMd("one", "newer"), "skills/one/more.md": "more", "skills/twin-b/SKILL.md": skillMd("twin"), "skills/fresh/SKILL.md": skillMd("fresh"), "skills/hidden/SKILL.md": skillMd("hidden", "x", "metadata:\n  internal: true\n"), "skills/loud/SKILL.md": skillMd("loud") }, ["skills/gone"]);
   await hub.commit("made-up/top", { "SKILL.md": skillMd("top", "newer") });
   await hub.commit("team/tools", { "skills/g/SKILL.md": skillMd("g", "newer") });

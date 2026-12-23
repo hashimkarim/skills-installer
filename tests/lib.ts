@@ -3,7 +3,7 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -14,7 +14,10 @@ export const ROOT = resolve(import.meta.dirname, "..");
 /** The binary under test. */
 export const BIN = resolve(process.env.SKILLS_INSTALLER_TEST_BIN ?? join(ROOT, "target", "debug", process.platform === "win32" ? "skills.exe" : "skills"));
 
-const TMP = mkdtempSync(join(tmpdir(), "skills-installer-"));
+/** Where both programs are told to put temporary files. macOS's own is a long path that wraps on screen. */
+export const TEMP = process.platform === "darwin" ? "/tmp" : process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
+/** By its real path: a link between two folders that goes through the system's own links holds this folder's name. */
+const TMP = realpathSync(mkdtempSync(join(TEMP, "skills-installer-")));
 /** A case may have left a folder nothing can be taken out of. */
 const open = (dir: string) => { chmodSync(dir, 0o700); for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) open(join(dir, e.name)); };
 process.on("exit", () => { open(TMP); rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }); });
@@ -29,8 +32,8 @@ export function home(agents: string[] = [".claude"]): string {
 
 /** Only what a program needs to start, plus this HOME: no agent, token or config of the person running the tests. */
 export function envOf(h: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const keep = ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "ComSpec", "PATHEXT", "TMPDIR", "TEMP", "TMP", "LANG"];
-  return { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), HOME: h, USERPROFILE: h, ...extra };
+  const keep = ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "ComSpec", "PATHEXT", "LANG"];
+  return { ...Object.fromEntries(keep.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])), TMPDIR: TEMP, TEMP, TMP: TEMP, HOME: h, USERPROFILE: h, ...extra };
 }
 
 export type Ran = { status: number; stdout: string; stderr: string };
@@ -45,13 +48,15 @@ export function exec(cmd: string, args: string[], cwd: string, env: NodeJS.Proce
 }
 export const ok = (r: Ran) => { assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
 
+export const TEMPS = new RegExp(`${join(TEMP, "skills-").replace(/[\\.]/g, "\\$&")}[\\w-]+`, "g");
+
 /**
  * What a program printed, without what differs by nature: colours, the spinner's
  * passing frames, this HOME's place, and `npx`, which this tool's hints leave out.
  */
 export const said = (text: string, h: string) => text
   .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[◒◐◓◑]  [^\n│◇■▲└◒◐◓◑]*/g, "").replace(/\x1b\][^\x07]*\x07/g, "")
-  .replaceAll(h, "HOME").replace(/\/tmp\/skills-[\w-]+/g, "TEMP").replace(/npx skills/g, "skills");
+  .replaceAll(h, "HOME").replace(TEMPS, "TEMP").replace(/npx skills/g, "skills");
 
 let package_: Promise<string> | undefined;
 /** The real skills CLI, at the release the binary says it matches, installed once in a throwaway folder: its package's path. */
