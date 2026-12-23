@@ -79,7 +79,7 @@ test("how many are asked at once", opts, async () => {
   let now = 0, most = 0;
   for (let n = 0; n < 9; n++) web.hosts[site(n)] = async (url) => {
     most = Math.max(most, ++now);
-    await new Promise((ok) => setTimeout(ok, 60));
+    await new Promise((ok) => setTimeout(ok, 300));
     now--;
     return url.pathname === "/.well-known/skills/index.json" ? { body: { skills: [{ name: `k${n}`, description: "x", files: ["SKILL.md"] }] } } : url.pathname.endsWith("/SKILL.md") ? { body: skillMd(`k${n}`) } : undefined;
   };

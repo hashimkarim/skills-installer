@@ -22,6 +22,9 @@ function alike(ours: string, theirs: string, what: string) {
   assert.fail(`${what} differs at line ${i + 1}\n--- theirs\n${near(y)}\n--- ours\n${near(x)}`);
 }
 
+/** The real one looks through folders and copies files several at once, so warnings that follow each other come in no order (see docs/parity.md). */
+const settled = (t: string) => t.replace(/(?:^\[SKILLS_\w+\] .*\n)+/gm, (l) => l.split(/^/m).sort().join(""));
+
 export type How = {
   agents?: string[]; project?: boolean; env?: Env; prepare?: (home: string) => void;
   /** Both must fail, and both must say this. */
@@ -51,7 +54,7 @@ export async function same(args: string[], { agents = AGENTS, project = false, p
   const [x, y] = homes.map((h) => snapshot(h, [".npm", ".cache", ".local"]));
   if (leaves && !fails) assert.ok(x.some((l) => leaves.test(l)), `the skills CLI left nothing\n${both}`);
   assert.deepEqual(y, x, both);
-  if (!words) for (const k of ["stdout", "stderr"] as const) alike(tidy(said(b[k], homes[1])), tidy(said(a[k], homes[0])), `${args.join(" ")}: ${k}`);
+  if (!words) for (const k of ["stdout", "stderr"] as const) alike(tidy(settled(said(b[k], homes[1]))), tidy(settled(said(a[k], homes[0]))), `${args.join(" ")}: ${k}`);
   return { theirs: a, ours: b, homes };
 }
 

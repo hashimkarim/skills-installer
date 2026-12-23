@@ -213,9 +213,7 @@ async function stale(name: string, args: string[], change: (lock: Record<string,
   change(lock.skills[name]);
   writeFileSync(at, JSON.stringify(lock, null, 2) + "\n");
   writeFileSync(join(seed, ".agents", "skills", name, "SKILL.md"), "stale\n");
-  // The real one looks through several folders at once, so what it warns of comes in no order.
-  const tidy = (s: string) => { const l = s.split("\n"), said = l.filter((x) => x.startsWith("[SKILLS_")).sort(); return [...said, ...l.filter((x) => !x.startsWith("[SKILLS_"))].join("\n"); };
-  return { prepare: (h: string) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true }), tidy };
+  return { prepare: (h: string) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true }) };
 }
 for (const [what, name, args, change] of [
   ["a stale skill", "ci-optimization", ["https://github.com/hashimkarim/ci-optimization/tree/main/skills/ci-optimization", "-s", "ci-optimization"]],

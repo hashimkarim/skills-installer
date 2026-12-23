@@ -11,7 +11,8 @@ const hub = new Hub(), web = new Net();
 const LOCK = "proj/skills-lock.json";
 const edit = (h: string, change: (skills: any, lock: any) => void) => { const at = join(h, LOCK), l = JSON.parse(readFileSync(at, "utf8")); change(l.skills, l); writeFileSync(at, JSON.stringify(l, null, 2) + "\n"); };
 /** The real `sync` lists skills as each is done, several at a time. */
-const tidy = (text: string) => text.replace(/([◇o]  Synced .*\n.*\n)((?:[│|]  [✓ ] *[^│|\s].*\n)+)/g, (_, head, body: string) => head + body.split(/^(?=[│|]  ✓)/m).sort().join(""));
+// It may draw the list of agents before it sees that nobody can answer.
+const tidy = (text: string) => text.replace(/◆  Which agents do you want to install to\?\n(?:[│└].*\n?)*(?=■)/g, "").replace(/([◇o]  Synced .*\n.*\n)((?:[│|]  [✓ ] *[^│|\s].*\n)+)/g, (_, head, body: string) => head + body.split(/^(?=[│|]  ✓)/m).sort().join(""));
 type Case = How & { at?: () => string; change?: (h: string) => void };
 const run = (name: string, args: string[], { at = () => locked, change, ...how }: Case = {}) => test(`${args.join(" ")}${name && ` ${name}`}`, opts, () => same(args, { either: true, project: true, tidy, ...how, env: { ...web.env, ...how.env }, prepare: (h) => { from(at())(h); change?.(h); } }));
 const gone = (h: string) => { for (const d of [".agents", ".claude", ".codex", ".gemini", ".cursor"]) rmSync(join(h, "proj", d), { recursive: true, force: true }); };
