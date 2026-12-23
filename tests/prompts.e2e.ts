@@ -141,7 +141,7 @@ describe("remove, update and sync", { concurrency: 6 }, () => {
   for (const [k, keys] of [["project", [ENTER]], ["global", [DOWN, ENTER]], ["both", [DOWN, DOWN, ENTER]], ["escape", [ESC]], ["ctrl-c", [CTRL_C]]] as const) ask(k, ["update"], [...keys.map((x, i): Step => [i ? "" : "Update scope", x]), ...(k === "escape" || k === "ctrl-c" ? [] : k === "both" ? [["Would you like", "n"], ["deleted upstream", "y"]] as Step[] : [["Would you like", "y"]] as Step[])], { prepare });
   ask("no to what is gone", ["update", "-g"], [["Would you like", ENTER]], { prepare });
   ask("escape at what is gone", ["update", "-g"], [["Would you like", ESC]], { prepare });
-  ask("by name", ["update", "m"], [["Would you like", ENTER], ["Would you like", ENTER]], { prepare });
+  ask("by name", ["update", "m"], [["Would you like", ENTER], ["deleted upstream", ENTER]], { prepare });
   for (const args of [["check"], ["check", "-g"], ["update", "-y"]]) ask("", args, [], { prepare });
   ask("nothing there", ["update"], [["Update scope", ENTER]]);
   ask("no to a flagged one", ["update", "-g", "m", "--audit"], [["Would you like", ENTER], ["anyway?", ENTER]], { prepare });

@@ -20,7 +20,7 @@ const call = (name: string, args: unknown[] = [], { agents = AGENTS, prepare = (
       const h = home(agents), cwd = join(h, "proj");
       mkdirSync(cwd);
       hub.use(h); prepare(h);
-      const ask = JSON.stringify({ call: name, args, stop }).replaceAll("HOME", h), vars = envOf(h, { DISABLE_TELEMETRY: "1", ...web.env, ...env });
+      const ask = JSON.stringify({ call: name, args, stop }).replaceAll("HOME", JSON.stringify(h).slice(1, -1)), vars = envOf(h, { DISABLE_TELEMETRY: "1", ...web.env, ...env });
       const out = ok(await (mine ? exec(EXAMPLE, [ask], cwd, vars) : exec(process.execPath, [join(ROOT, "tests", "library.mjs"), await realPackage(), ask], cwd, vars)));
       const answer = JSON.parse(said(out, h).replace(words, ""));
       // The real one copies a skill's files at once, so what it warns of comes in no order.

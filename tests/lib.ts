@@ -48,15 +48,20 @@ export function exec(cmd: string, args: string[], cwd: string, env: NodeJS.Proce
 }
 export const ok = (r: Ran) => { assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
 
-export const TEMPS = new RegExp(`${join(TEMP, "skills-").replace(/[\\.]/g, "\\$&")}[\\w-]+`, "g");
+/** A path in text, also where JSON or JavaScript has doubled its backslashes. */
+const spelled = (path: string) => path.replace(/[.*+?^${}()|[\]]/g, "\\$&").replace(/\\(?![.*+?^${}()|[\]])/g, "\\\\+");
+const TEMPS = new RegExp(`${spelled(join(TEMP, "skills-"))}[\\w-]+`, "g");
+/** `text` with HOME for this HOME's place. */
+export const unplaced = (text: string, h: string) => text.replace(new RegExp(spelled(h), "g"), "HOME");
 
 /**
  * What a program printed, without what differs by nature: colours, the spinner's
  * passing frames, this HOME's place, and `npx`, which this tool's hints leave out.
  */
-export const said = (text: string, h: string) => text
+export const said = (text: string, h: string) => unplaced(text
+  .replace(/(?:\x1b\[\d+m)*[•oO0](?:\x1b\[\d+m)*  (?:(?!\x1b\[1G)[^\n])*\x1b\[1G\x1b\[J/g, "")
   .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[◒◐◓◑]  [^\n│◇■▲└◒◐◓◑]*/g, "").replace(/\x1b\][^\x07]*\x07/g, "")
-  .replaceAll(h, "HOME").replace(TEMPS, "TEMP").replace(/npx skills/g, "skills");
+  , h).replace(TEMPS, "TEMP").replace(/npx skills/g, "skills");
 
 let package_: Promise<string> | undefined;
 /** The real skills CLI, at the release the binary says it matches, installed once in a throwaway folder: its package's path. */
@@ -114,9 +119,9 @@ export function snapshot(dir: string, skip: string[] = []): string[] {
       const p = join(d, name), rel = relative(dir, p).split("\\").join("/");
       if (skip.includes(rel)) continue;
       const st = lstatSync(p), mode = (st.mode & 0o777).toString(8);
-      if (st.isSymbolicLink()) out.push(`${rel} -> ${readlinkSync(p)}`);
+      if (st.isSymbolicLink()) out.push(`${rel} -> ${unplaced(readlinkSync(p), dir)}`);
       else if (st.isDirectory()) { out.push(`${rel}/`); walk(p); }
-      else if (/lock\.json$/.test(name)) out.push(`${rel} ${mode}\n${readFileSync(p, "utf8").replace(/"(installedAt|updatedAt)": "[^"]+"/g, '"$1": "T"').replaceAll(dir, "HOME")}`);
+      else if (/lock\.json$/.test(name)) out.push(`${rel} ${mode}\n${unplaced(readFileSync(p, "utf8"), dir).replace(/"(installedAt|updatedAt)": "[^"]+"/g, '"$1": "T"')}`);
       else out.push(`${rel} ${mode} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
     }
   };
