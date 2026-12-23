@@ -175,9 +175,11 @@ for (const [what, extra] of [
     const before = snapshot(outside);
     await withGitHub(plus(...extra(outside)), {}, async (gh) => {
       const r = await run(home(), gh.base, ["add", URL_, "-l"]);
+      assert.deepEqual(snapshot(outside), before);
+      // On Windows no link is unpacked, so there is none to go through.
+      if (process.platform === "win32") return;
       assert.equal(r.status, 1);
       assert.match(r.stdout, /refused (an entry that goes through a link|a second entry)/);
-      assert.deepEqual(snapshot(outside), before);
     });
   });
 }
