@@ -187,7 +187,7 @@ fn write(v: &Json, indent: &str, depth: usize, out: &mut String) {
 }
 
 /// Deeper than any lock or package.json; a deeper one is refused rather than overflowing the stack.
-const DEEPEST: usize = 2000;
+const DEEPEST: usize = 500;
 
 /// `JSON.parse`. None for anything it would throw on.
 pub fn parse(text: &str) -> Option<Json> { read(text).ok() }

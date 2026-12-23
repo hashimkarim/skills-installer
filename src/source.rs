@@ -87,6 +87,7 @@ const UNPACK_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 /// A new folder only this user can read, refused if the name is taken.
 fn new_private_dir(p: &str) -> R<()> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);

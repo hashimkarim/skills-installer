@@ -23,9 +23,13 @@ jobs:
         with:
           node-version: "24"
       - run: cargo build --locked
+      # Each says what it finds, whatever the others found.
       - run: cargo test --locked
+        if: ${{ !cancelled() }}
       - run: node --test tests/offline.test.ts
+        if: ${{ !cancelled() }}
       - name: The same as the real tool
+        if: ${{ !cancelled() }}
         run: node --test tests/*.e2e.ts
         env:
           SKILLS_INSTALLER_E2E: "1"

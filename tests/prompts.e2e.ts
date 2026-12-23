@@ -119,8 +119,8 @@ describe("add", { concurrency: 6 }, () => {
   ask("one of the packs", ["add", "notion", "-g", "-a", "codex"], [["Select Notion packs", SPACE], ["", ENTER], [GO, ENTER]], { ...notion, leaves: /skills\/a1/ });
   ask("two packs", ["add", "notion", "-g", "-a", "codex", "--copy"], [["Select Notion packs", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], notion);
   ask("none of the packs, then escape", ["add", "notion"], [["Select Notion packs", ENTER], ["", ESC]], notion);
-  ask("in an Eve project", ["add", "o/lone"], [["", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x", "proj/agent/subagents/helper/x": "x", "proj/agent/subagents/other/x": "x" }); } });
-  ask("no to the Eve project", ["add", "o/lone"], [["", "n"], ...usual], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x" }); } });
+  ask("in an Eve project", ["add", "o/lone"], [["Detected an eve project", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x", "proj/agent/subagents/helper/x": "x", "proj/agent/subagents/other/x": "x" }); } });
+  ask("no to the Eve project", ["add", "o/lone"], [["Detected an eve project", "n"], ...usual], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x" }); } });
   ask("with agents ruled out by the settings", ["add", "o/lone"], usual, { prepare: (h) => { settled(h); write(h, { "proj/skills.config.yaml": "agents:\n  exclude: [codex, cursor, windsurf]\n" }); } });
   ask("without colour", ["add", "o/lone"], usual, { prepare: settled, env: { NO_COLOR: "1" } });
   ask("in a plain terminal", ["add", "o/lone"], usual, { prepare: settled, env: { TERM: "linux" } });
