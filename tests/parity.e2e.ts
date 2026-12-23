@@ -43,7 +43,7 @@ for (const [what, args, how] of [
   test(`add -g from ${what}: ${args[0]}`, opts, async () => { await same(["add", ...args, "-g", "-y"], how); });
   test(`add -p from ${what}: ${args[0]}`, opts, async () => { await same(["add", ...args, "-y"], { ...how, project: true }); });
 }
-test("a repo that isn't there fails", opts, async () => { await same(["add", "hashimkarim/no-such-repo-here", "-g", "-y"], { fails: /Could not access https:\/\/github\.com\/hashimkarim\/no-such-repo-here\.git/ }); });
+test("a repo that isn't there fails", opts, async () => { await same(["add", "hashimkarim/no-such-repo-here", "-g", "-y"], { env: { GCM_INTERACTIVE: "never" }, fails: /Could not access https:\/\/github\.com\/hashimkarim\/no-such-repo-here\.git/ }); });
 
 // Made-up repos. An owner with `_` is one the tool never asks GitHub's API about.
 const hub = new Hub();
@@ -213,7 +213,9 @@ async function stale(name: string, args: string[], change: (lock: Record<string,
   change(lock.skills[name]);
   writeFileSync(at, JSON.stringify(lock, null, 2) + "\n");
   writeFileSync(join(seed, ".agents", "skills", name, "SKILL.md"), "stale\n");
-  return { prepare: (h: string) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true }) };
+  // The real one looks through several folders at once, so what it warns of comes in no order.
+  const tidy = (s: string) => { const l = s.split("\n"), said = l.filter((x) => x.startsWith("[SKILLS_")).sort(); return [...said, ...l.filter((x) => !x.startsWith("[SKILLS_"))].join("\n"); };
+  return { prepare: (h: string) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true }), tidy };
 }
 for (const [what, name, args, change] of [
   ["a stale skill", "ci-optimization", ["https://github.com/hashimkarim/ci-optimization/tree/main/skills/ci-optimization", "-s", "ci-optimization"]],

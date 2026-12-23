@@ -79,6 +79,8 @@ pub fn resolve(parts: &[&str]) -> String {
         let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         at = format!("{cwd}{SEP}{at}");
     }
+    // A Windows path from the root of no drive is on the one we are on.
+    if WIN && split_root(&at).0 == SEP { at = format!("{}{at}", std::env::current_dir().map(|d| split_root(&d.to_string_lossy()).0.trim_end_matches(is_sep).to_string()).unwrap_or_default()) }
     let n = normalize(&at);
     let root = split_root(&n).0;
     if n.len() > root.len() { n.trim_end_matches(is_sep).into() } else { n }

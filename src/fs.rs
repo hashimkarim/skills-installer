@@ -45,6 +45,13 @@ pub fn named(e: &io::Error) -> (&'static str, &'static str) {
         Some(libc::ENOEXEC) => return ("ENOEXEC", "exec format error"),
         _ => {}
     }
+    // As libuv reads Windows' numbers: ERROR_INVALID_NAME, ERROR_BAD_EXE_FORMAT, ERROR_DIRECTORY.
+    #[cfg(windows)]
+    match e.raw_os_error() {
+        Some(123 | 267) => return ("ENOENT", "no such file or directory"),
+        Some(193) => return ("EFTYPE", "inappropriate file type or format"),
+        _ => {}
+    }
     match e.kind() {
         K::NotFound => ("ENOENT", "no such file or directory"),
         K::PermissionDenied if WIN => ("EPERM", "operation not permitted"),

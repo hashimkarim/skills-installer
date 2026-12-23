@@ -54,13 +54,13 @@ impl Skill {
 
 pub struct Entry { pub name: String, pub is_dir: bool, pub is_link: bool, pub is_file: bool }
 
-/// `readdir(dir, { withFileTypes: true })`, sorted by name; None when it can't be read.
+/// `readdir(dir, { withFileTypes: true })`, in the order Node gives: by name, or on Windows the disk's own. None when it can't be read.
 pub fn entries(dir: &str) -> Option<Vec<Entry>> {
     let mut out: Vec<Entry> = fs::read_dir(dir).ok()?.filter_map(Result::ok).map(|e| {
         let t = e.file_type().ok();
         Entry { name: e.file_name().to_string_lossy().into_owned(), is_dir: t.is_some_and(|t| t.is_dir()), is_link: t.is_some_and(|t| t.is_symlink()), is_file: t.is_some_and(|t| t.is_file()) }
     }).collect();
-    out.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+    if !cfg!(windows) { out.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes())) }
     Some(out)
 }
 

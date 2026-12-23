@@ -80,7 +80,7 @@ describe("init", { concurrency: 8 }, () => {
 /** `use`, and what it left in the temp folder it names. */
 const use = (name: string, args: string[], how: How = {}) => test(`use ${args.join(" ")}${name && ` ${name}`}`, opts, async () => {
   const { theirs, ours } = await same(["use", ...args], { either: true, leaves: false, project: true, ...how, env: { ...web.env, ...how.env }, prepare: (h) => { hub.use(h); how.prepare?.(h); } });
-  const [a, b] = [theirs, ours].map((r) => { const at = /(\/\S*skills-use-[^/\s]+)/.exec(r.stdout)?.[1]; if (!at) return undefined; const l = snapshot(at); rmSync(at, { recursive: true }); return l; });
+  const [a, b] = [theirs, ours].map((r) => { const at = /((?:\/|[A-Z]:\\)\S*skills-use-[^/\\\s]+)/.exec(r.stdout)?.[1]; if (!at) return undefined; const l = snapshot(at); rmSync(at, { recursive: true }); return l; });
   assert.deepEqual(b, a);
 });
 const folder = files({ "proj/pack/skills/one/SKILL.md": skillMd("one"), "proj/pack/skills/one/run.sh": { run: "x" }, "proj/pack/skills/one/__pycache__/x": "x", "proj/lone/SKILL.md": skillMd("lone"), "proj/lone/metadata.json": "{}", "proj/low/skill.md": skillMd("low"), "proj/low/x": "x", "proj/pack/skills/two/SKILL.md": skillMd("two") });
@@ -105,7 +105,7 @@ describe("use", { concurrency: 8 }, () => {
   const bin = (h: string) => write(h, { "bin/claude": { run: '#!/bin/sh\necho "claude got $#: $1"\n' }, "bin/codex": { run: '#!/bin/sh\necho "codex: $1"; echo oh >&2; exit 3\n' }, "bin/sarvam-code": { run: "#!/bin/sh\nkill -9 $$\n" } });
   const path = { PATH: ["../bin", process.env.PATH].join(delimiter) };
   for (const args of [["o/pack@one", "--agent", "claude-code"], ["o/bare", "-a", "codex"], ["o/bare", "-a", "sarvam-code"], ["o/pack@one", "--audit", "-a", "claude-code"]]) use("", args, { prepare: bin, env: path });
-  use("which isn't there", ["o/bare", "-a", "sarvam-code"], { env: { PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) } });
+  use("which isn't there", ["o/bare", "-a", "sarvam-code"], { env: { PATH: process.platform === "win32" ? process.env.PATH : [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) } });
 });
 
 describe("the rest", { concurrency: 8 }, () => {

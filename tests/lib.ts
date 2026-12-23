@@ -60,7 +60,7 @@ export const unplaced = (text: string, h: string) => text.replace(new RegExp(spe
  */
 export const said = (text: string, h: string) => unplaced(text
   .replace(/(?:\x1b\[\d+m)*[•oO0](?:\x1b\[\d+m)*  (?:(?!\x1b\[1G)[^\n])*\x1b\[1G\x1b\[J/g, "")
-  .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[◒◐◓◑]  [^\n│◇■▲└◒◐◓◑]*/g, "").replace(/\x1b\][^\x07]*\x07/g, "")
+  .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[◒◐◓◑]  [^\n│◇■▲└◒◐◓◑]*/g, "").replace(/\x1b\][^\x07]*\x07/g, "").replace(/^[•oO0]  [^\n|]*(?=\|\r?\n)/gm, "")
   , h).replace(TEMPS, "TEMP").replace(/npx skills/g, "skills");
 
 let package_: Promise<string> | undefined;
