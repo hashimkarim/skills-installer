@@ -45,7 +45,7 @@ the same arguments and compare what is printed and what is left.
 
 ```bash
 cargo build && cargo test
-node --test tests/offline.test.ts                  # a stand-in GitHub, no network
+node --test tests/*.test.ts                        # a stand-in GitHub, no network
 SKILLS_INSTALLER_E2E=1 node --test tests/*.e2e.ts  # beside the real tool
 ```
 

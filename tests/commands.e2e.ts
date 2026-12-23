@@ -4,7 +4,7 @@ import { strict as assert } from "node:assert";
 import { mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { before, describe, test } from "node:test";
-import { from, type How, lay, opts, same } from "./both.ts";
+import { from, type How, lay, opts, same, uncaught } from "./both.ts";
 import { type Files, home, Hub, skillMd, snapshot, write } from "./lib.ts";
 import { Net } from "./net.ts";
 
@@ -67,7 +67,7 @@ describe("find", { concurrency: 8 }, () => {
 });
 
 describe("init", { concurrency: 8 }, () => {
-  for (const name of ["my-skill", "a/b", "My Skill: x", "true", "123", "../up", "", "é", "- x", "{PATH}", "a#b"]) run("", ["init", name], { project: true });
+  for (const name of ["my-skill", "a/b", "My Skill: x", "true", "123", "../up", "", "é", "- x", "{PATH}", "a#b"]) run("", ["init", name], { project: true, tidy: uncaught });
   run("", ["init"], { project: true });
   run("", ["init", "one", "two"], { project: true });
   run("where there is one", ["init", "mine"], { project: true, prepare: files({ "proj/mine/SKILL.md": "x" }) });

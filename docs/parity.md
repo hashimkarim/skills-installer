@@ -46,9 +46,9 @@ to raw files, and not on to another host when an answer redirects.
 
 ## Not checked yet
 
-- **macOS and Windows.** CI is set up to run everything there, but its jobs
-  aren't starting. All of this was run on Linux. The prompt cases need a Unix
-  terminal, so Windows prompts will need a look by hand.
+- **Prompts on Windows.** CI runs every other case on Linux, macOS and Windows,
+  but the prompt cases, and telemetry's, need a Unix terminal. Somebody has to
+  try those by hand.
 
 ## Differences
 

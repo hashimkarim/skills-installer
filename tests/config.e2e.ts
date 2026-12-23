@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { opts, same, type How } from "./both.ts";
+import { opts, same, uncaught, type How } from "./both.ts";
 
 const LOCAL = "proj/skills.config.yaml", GLOBAL = ".config/skills/config.yaml";
 type Files = { [path: string]: string };
@@ -56,7 +56,7 @@ for (const words of ["init", "init -g", "init --force", "init -g --force", "init
 
 const script = (text: string) => (h: string) => { lay(both)(h); writeFileSync(join(h, "ed.sh"), `#!/bin/sh\n${text}\n`); chmodSync(join(h, "ed.sh"), 0o755); };
 for (const [what, text, words] of [["changes it", 'echo "editing $@"; for f; do :; done; echo "lockfile: false" >> "$f"', "edit"], ["breaks it", 'for f; do :; done; echo "nope: 1" >> "$f"', "edit -g"], ["fails", "exit 7", "edit"]] as const) {
-  test(`config ${words} with an editor that ${what}`, opts, () => same(["config", ...words.split(" ")], { project: true, leaves: false, either: true, prepare: script(text), env: { VISUAL: " ../ed.sh  --wait ", EDITOR: "false" } }));
+  test(`config ${words} with an editor that ${what}`, opts, () => same(["config", ...words.split(" ")], { project: true, leaves: false, either: true, tidy: uncaught, prepare: script(text), env: { VISUAL: " ../ed.sh  --wait ", EDITOR: "false" } }));
 }
 run("edit", {}, { env: { VISUAL: "", EDITOR: "true" }, leaves: /config\.yaml/ });
 run("edit -g", {}, { env: { EDITOR: "true" }, leaves: /config\.yaml/ });

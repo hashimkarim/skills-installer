@@ -55,6 +55,9 @@ export async function same(args: string[], { agents = AGENTS, project = false, p
   return { theirs: a, ours: b, homes };
 }
 
+/** For `tidy`: of an error the real tool didn't expect, what Node says without where in the code it was (see docs/parity.md). */
+export const uncaught = (t: string) => (/\nNode\.js v[\d.]+\s*$/.test(t) ? `${/^Error: .*$/m.exec(t)![0]}\n` : t);
+
 /** Starts a case where `seed` (a HOME a case made ready) left off. */
 export const from = (seed: string) => (h: string) => cpSync(seed, h, { recursive: true, verbatimSymlinks: true });
 /** Lays a HOME out with the real tool: `args` run in HOME, or in the project in it when `project`. */
