@@ -66,8 +66,8 @@ fn root_manifest(cwd: &str) -> Result<Option<Obj>, Error> {
     let path = join!(cwd, "package.json");
     let no = |why: String| unreadable(&path, &why);
     let unread = |e: &std::io::Error| no(format!("could not read file ({})", crate::fs::said(e, "open", &path).code));
-    match std::fs::symlink_metadata(&path) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(unread(&e)), Ok(_) => {} }
-    if let Err(e) = std::fs::canonicalize(&path) { return Err(unread(&e)) }
+    match crate::disk::symlink_metadata(&path) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(unread(&e)), Ok(_) => {} }
+    if let Err(e) = crate::disk::canonicalize(&path) { return Err(unread(&e)) }
     let (Some(base), Some(at)) = (real(cwd), real(&path)) else { return Err(no("could not read file".into())) };
     if !safe(&base, &at) { return Err(no("symlink target is outside the project directory".into())) }
     let text = read_text(&at).map_err(|e| no(format!("could not read file ({})", e.code)))?;

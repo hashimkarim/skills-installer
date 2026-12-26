@@ -1,7 +1,7 @@
 //! `update --prune`: whether a skill that is gone upstream may be removed
 //! here. Only a copy proved to be exactly what was installed is.
 
-use std::fs;
+use crate::disk as fs;
 
 use crate::cx::Cx;
 use crate::discover::entries;

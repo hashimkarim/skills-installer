@@ -14,7 +14,7 @@ const NAMES: [&str; 4] = ["skillpedia", "sp", "skp", "add-skill"];
 struct Place { exe: PathBuf, dir: PathBuf }
 impl Place {
     fn find() -> R<Place> {
-        let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| Error::from(format!("Can't tell where this program is: {e}")))?;
+        let exe = std::env::current_exe().and_then(crate::disk::canonicalize).map_err(|e| Error::from(format!("Can't tell where this program is: {e}")))?;
         Ok(Place { dir: exe.parent().map(Path::to_path_buf).unwrap_or_default(), exe })
     }
     /// On Windows links need admin rights, so there it is a script that starts the program.
@@ -23,8 +23,8 @@ impl Place {
     fn file(&self) -> String { self.exe.file_name().unwrap_or_default().to_string_lossy().into_owned() }
     /// Whether what has this name is ours to replace or remove.
     fn ours(&self, path: &Path) -> bool {
-        if cfg!(windows) { std::fs::read_to_string(path).is_ok_and(|t| t == self.script()) }
-        else { path.is_symlink() && std::fs::canonicalize(path).is_ok_and(|p| p == self.exe) }
+        if cfg!(windows) { crate::disk::read_to_string(path).is_ok_and(|t| t == self.script()) }
+        else { path.is_symlink() && crate::disk::canonicalize(path).is_ok_and(|p| p == self.exe) }
     }
     /// Another program of this name, here or anywhere on PATH.
     fn other(&self, cx: &Cx, name: &str) -> Option<PathBuf> {
@@ -39,7 +39,7 @@ impl Place {
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(self.file(), &at);
         #[cfg(not(unix))]
-        let made = std::fs::write(&at, self.script());
+        let made = crate::disk::write(&at, self.script());
         made.map_err(|e| format!("Couldn't add {}: {e}", at.display()).into())
     }
 }
@@ -57,7 +57,7 @@ pub fn run(cx: &Cx, args: &[String]) -> R<()> {
         let Some(on) = prompt::multiselect("Which do you want? (space to toggle, enter for none)", &items, had.clone(), false) else { ui::cancel("Nothing changed"); return Err(Error::exit(0)) };
         for i in had.into_iter().filter(|i| !on.contains(i)) {
             let at = place.at(NAMES[i]);
-            std::fs::remove_file(&at).map_err(|e| Error::from(format!("Couldn't remove {}: {e}", at.display())))?;
+            crate::disk::remove_file(&at).map_err(|e| Error::from(format!("Couldn't remove {}: {e}", at.display())))?;
             ui::success(format!("Removed {}", NAMES[i]));
         }
         names = NAMES.iter().enumerate().filter(|(i, _)| on.contains(i)).map(|(_, n)| *n).collect();

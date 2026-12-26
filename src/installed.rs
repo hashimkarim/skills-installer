@@ -25,13 +25,13 @@ pub fn dirs(cx: &Cx, global: bool) -> Vec<(&'static Agent, String)> {
 /// `getAllSubagentSkillsDirs`.
 pub fn subagent_dirs(cx: &Cx) -> Vec<String> { agents::eve_subagents(&cx.cwd).iter().map(|s| agents::eve_subagent_dir(s, &cx.cwd)).collect() }
 /// `isDirEntryOrSymlinkToDir`.
-pub fn is_folder(e: &Entry, at: &str) -> bool { e.is_dir || e.is_link && std::fs::metadata(at).is_ok_and(|m| m.is_dir()) }
+pub fn is_folder(e: &Entry, at: &str) -> bool { e.is_dir || e.is_link && crate::disk::metadata(at).is_ok_and(|m| m.is_dir()) }
 
 /// `hasDirectorySymlink`: whether a folder on the way up from `path` to the one that holds `to` is a link.
 fn through_link(path: &str, to: &str) -> bool {
     let mut dir = resolve(&[path]);
     while !safe(&dir, to) {
-        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) { return true }
+        if crate::disk::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) { return true }
         let up = dirname(&dir);
         if up == dir { break }
         dir = up;

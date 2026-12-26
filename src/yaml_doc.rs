@@ -1477,7 +1477,7 @@ mod tests {
     /// says is wrong, or the data in them and the text it writes back (tests/golden.e2e.ts).
     #[test]
     fn texts_mean_and_become_what_the_yaml_package_makes_of_them() {
-        let all = match std::env::var("SKILLS_INSTALLER_YAML_DOCS") { Ok(p) => std::fs::read_to_string(p).unwrap(), _ => include_str!("../tests/data/yaml-docs.json").into() };
+        let all = match std::env::var("SKILLS_INSTALLER_YAML_DOCS") { Ok(p) => crate::disk::read_to_string(p).unwrap(), _ => include_str!("../tests/data/yaml-docs.json").into() };
         let all = json::parse(&all).unwrap();
         let mut wrong = Vec::new();
         for case in all.as_arr().unwrap() {

@@ -18,6 +18,7 @@ mod config;
 mod config_command;
 mod cx;
 mod discover;
+mod disk;
 mod download;
 mod existing;
 mod fetch;

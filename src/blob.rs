@@ -3,7 +3,7 @@
 //! by file against GitHub's tree. What it can't confirm is left to a clone.
 //! It matters beyond speed: the lock files say less about such a skill.
 
-use std::fs;
+use crate::disk as fs;
 
 use sha1::{Digest, Sha1};
 

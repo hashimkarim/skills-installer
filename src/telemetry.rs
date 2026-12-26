@@ -46,7 +46,7 @@ pub fn send(cx: &Cx) {
     if cx.ci() || cx.caller().is_some() || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() { return }
     let state = cx.var("XDG_STATE_HOME").unwrap_or_else(|| join!(cx.home, ".local", "state"));
     let told = join!(state, "skills-installer", "telemetry-notice");
-    if std::fs::metadata(&told).is_err() {
+    if crate::disk::metadata(&told).is_err() {
         if !ui::quiet() && fs::mkdirs_for(&told).and_then(|()| fs::write(&told, "shown\n")).is_ok() { ui::err_line(&format!("\n{NOTICE}")) }
         return;
     }

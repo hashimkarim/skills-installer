@@ -1,8 +1,8 @@
 //! Finding skills in a folder, as skills@1.12.2's `discoverSkills` does. Directory listings are sorted by name, as Node's
 //! `readdir` (libuv's scandir) returns them.
 
-use std::fs;
-use std::path::{Path, MAIN_SEPARATOR};
+use crate::disk as fs;
+use std::path::MAIN_SEPARATOR;
 
 use crate::fs::{real, R};
 use crate::json::{Json, Obj};
@@ -319,7 +319,7 @@ fn places(at: &str, repo: Option<&Repo>) -> Vec<Place> {
     let usual = STANDARD_DIRS.into_iter().chain(agents::project_dirs()).filter_map(|d| real_case(at, d, repo));
     let holds_skills = || match entries(at).unwrap_or_default().iter().find(|e| e.name == "skills") {
         Some(e) if e.is_dir => true,
-        Some(e) if e.is_link => repo.is_some_and(|r| real(&join!(at, "skills")).is_some_and(|d| r.has(&d) && Path::new(&d).is_dir())),
+        Some(e) if e.is_link => repo.is_some_and(|r| real(&join!(at, "skills")).is_some_and(|d| r.has(&d) && fs::metadata(&d).is_ok_and(|m| m.is_dir()))),
         _ => false,
     };
     let top = Place { dir: at.into(), depth: if basename(&resolve(&[at])) == "skills" && !holds_skills() { 3 } else { 1 }, plugin: false };

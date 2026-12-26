@@ -95,7 +95,7 @@ fn caller(env: &Env) -> Option<String> {
             else if on("CLAUDECODE") || on("CLAUDE_CODE") { if on("CLAUDE_CODE_IS_COWORK") { "cowork" } else { "claude" } }
             else if on("REPL_ID") { "replit" }
             else if on("COPILOT_MODEL") || on("COPILOT_ALLOW_ALL") || on("COPILOT_GITHUB_TOKEN") { "github-copilot" }
-            else if std::fs::metadata("/opt/.devin").is_ok() { "devin" }
+            else if crate::disk::metadata("/opt/.devin").is_ok() { "devin" }
             else { return None };
         n.into()
     };

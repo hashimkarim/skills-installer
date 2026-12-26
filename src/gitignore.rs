@@ -1,7 +1,7 @@
 //! The block of `.gitignore` the tool keeps, and what the rest of the file
 //! already covers (the gitignore chunk).
 
-use std::fs;
+use crate::disk as fs;
 
 use regex::Regex;
 

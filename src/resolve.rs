@@ -157,10 +157,10 @@ fn leads(top: &str, rel: &str, unfetched: &[String]) -> Leads {
         if unfetched.contains(&at.join("/")) { return Leads::Submodule }
         if gone { continue }
         let here = join!(top, at.join("/"));
-        let Ok(m) = std::fs::symlink_metadata(&here) else { gone = true; continue };
+        let Ok(m) = crate::disk::symlink_metadata(&here) else { gone = true; continue };
         if !m.is_symlink() { continue }
         hops += 1;
-        let to = std::fs::read_link(&here).ok().map(|t| t.to_string_lossy().into_owned()).filter(|t| hops <= 40 && !t.is_empty() && !path::is_absolute(t) && !crate::re!(r"(?i)^[a-z]:[\\/]").is_match(t));
+        let to = crate::disk::read_link(&here).ok().map(|t| t.to_string_lossy().into_owned()).filter(|t| hops <= 40 && !t.is_empty() && !path::is_absolute(t) && !crate::re!(r"(?i)^[a-z]:[\\/]").is_match(t));
         let Some(to) = to else { return Leads::Nowhere };
         at.pop();
         for p in parts(&to).into_iter().rev() { left.push_front(p) }

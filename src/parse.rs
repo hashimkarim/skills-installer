@@ -204,7 +204,7 @@ fn is_website(input: &str) -> bool {
 fn is_bare_domain(input: &str) -> bool {
     !input.to_lowercase().ends_with(".git") && re!(r"(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::[0-9]+)?$").is_match(input) && is_website(&format!("https://{input}"))
 }
-fn exists_here(input: &str, cwd: &str) -> bool { [input.to_string(), format!("{input}.git")].iter().any(|n| std::fs::symlink_metadata(resolve(&[cwd, n])).is_ok()) }
+fn exists_here(input: &str, cwd: &str) -> bool { [input.to_string(), format!("{input}.git")].iter().any(|n| crate::disk::symlink_metadata(resolve(&[cwd, n])).is_ok()) }
 
 /// `parseSource`. `host`: where `owner/repo` lives, when that isn't `GH_HOST`'s to say.
 pub fn source(input: &str, cwd: &str, env: &Env, host: Option<&str>) -> R<Source> {

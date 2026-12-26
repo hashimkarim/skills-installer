@@ -2,7 +2,7 @@
 //! chunk does: the real folder in `.agents/skills/<name>`, the other agents
 //! linked to it (relative symlinks; junctions on Windows) or given copies.
 
-use std::fs;
+use crate::disk as fs;
 use std::path::MAIN_SEPARATOR;
 
 use crate::agents::Agent;
@@ -214,7 +214,7 @@ fn link(target: &str, at: &str) -> R<bool> {
     if crate::fs::mkdirs(&dir).is_err() { return Ok(false) }
     let real_dir = real(&dir).unwrap_or(dir);
     #[cfg(windows)]
-    let made = { let _ = &real_dir; junction::create(resolve(&[target]), at).is_ok() };
+    let made = { let _ = &real_dir; junction::create(resolve(&[target]), fs::exact(at)).is_ok() };
     #[cfg(not(windows))]
     let made = std::os::unix::fs::symlink(relative(&real_dir, target), at).is_ok();
     Ok(made)

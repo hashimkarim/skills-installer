@@ -2,7 +2,7 @@
 //! where its agents read them, and taken away with the package (the sync chunk).
 
 use std::cell::RefCell;
-use std::fs;
+use crate::disk as fs;
 
 use crate::add::detected;
 use crate::agents::{self, Agent};

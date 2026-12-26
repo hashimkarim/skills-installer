@@ -24,7 +24,7 @@ function alike(ours: string, theirs: string, what: string) {
 
 /** The real one looks through folders and copies files several at once, so warnings that follow each other come in no order (see docs/parity.md). */
 const settled = (t: string) => t.replace(/(?:^\[SKILLS_\w+\] .*\n)+/gm, (l) => l.split(/^/m).sort().join(""))
-  .replace(/(?:^│\n▲  \[SKILLS_\w+\] .*\n(?:│  .*\n)*)+/gm, (l) => l.split(/^(?=│\n▲)/m).sort().join(""));
+  .replace(/(?:^[│|]\n[▲!]  \[SKILLS_\w+\] .*\n(?:[│|]  .*\n)*)+/gm, (l) => l.split(/^(?=[│|]\n[▲!])/m).sort().join(""));
 
 export type How = {
   agents?: string[]; project?: boolean; env?: Env; prepare?: (home: string) => void;

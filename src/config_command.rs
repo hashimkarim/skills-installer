@@ -67,14 +67,14 @@ fn save(target: &str, text: &str) -> R<()> {
     let _ = getrandom::fill(&mut tag);
     let tmp = join!(dir, format!(".skills-config-{}-{}.tmp", std::process::id(), tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
     let put = || -> R<()> {
-        let mut o = std::fs::OpenOptions::new();
+        let mut o = crate::disk::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        o.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).map_err(|e| said(&e, "open", &tmp))?;
-        std::fs::rename(&tmp, target).map_err(|e| { let x = said(&e, "rename", &tmp); Error::new(x.code, format!("{} -> '{target}'", x.msg)) })
+        o.open(crate::disk::exact(&tmp)).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).map_err(|e| said(&e, "open", &tmp))?;
+        crate::disk::rename(&tmp, target).map_err(|e| { let x = said(&e, "rename", &tmp); Error::new(x.code, format!("{} -> '{target}'", x.msg)) })
     };
-    put().inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+    put().inspect_err(|_| { let _ = crate::disk::remove_file(&tmp); })
 }
 fn save_doc(target: &str, doc: &Doc) -> R<()> { save(target, &yaml_write::document(doc)?) }
 /// `loadDocumentForEdit`.

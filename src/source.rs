@@ -2,7 +2,7 @@
 //! tarball; and the GitHub API answers the skills CLI also asks for (the
 //! repo's own name, a tree, the newest commit on a branch).
 
-use std::fs;
+use crate::disk as fs;
 use std::io::Read;
 use std::sync::Mutex;
 
@@ -112,7 +112,7 @@ fn new_private_dir(p: &str) -> R<()> {
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(p).map_err(|e| crate::fs::Error::from(format!("mkdir {p}: {e}")))
+    b.create(fs::exact(p)).map_err(|e| crate::fs::Error::from(format!("mkdir {p}: {e}")))
 }
 
 /// Whether writing `parts` under `dir` would pass through a link an earlier
@@ -165,7 +165,7 @@ fn download(f: &Fetcher, repo: &str, commit: &str) -> R<(Scratch, String)> {
         unpacked += data.len() as u64;
         if unpacked > UNPACK_LIMIT { bail!("{url}: unpacks to more than {} GiB", UNPACK_LIMIT >> 30) }
         // `create_new`: never through a link, never over an earlier entry.
-        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|e| crate::fs::Error::from(format!("{url}: refused a second entry at {} ({e})", path.display())))?;
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(fs::exact(&dest)).map_err(|e| crate::fs::Error::from(format!("{url}: refused a second entry at {} ({e})", path.display())))?;
         std::io::Write::write_all(&mut out, &data).map_err(|e| crate::fs::Error::from(format!("write {dest}: {e}")))?;
         crate::fs::chmod(&dest, (if mode & 0o111 != 0 { 0o777 } else { 0o666 }) & !mask)?;
     }

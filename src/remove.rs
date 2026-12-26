@@ -174,7 +174,7 @@ pub fn scan(cx: &Cx, global: bool, warn: &mut dyn FnMut(String)) -> Vec<String> 
     let mut out: Vec<String> = Vec::new();
     for d in all {
         let Some(l) = entries(&d) else {
-            if let Err(e) = std::fs::read_dir(&d) && e.kind() != std::io::ErrorKind::NotFound { warn(format!("Could not scan directory {d}: {}", crate::fs::said(&e, "scandir", &d))) }
+            if let Err(e) = crate::disk::read_dir(&d) && e.kind() != std::io::ErrorKind::NotFound { warn(format!("Could not scan directory {d}: {}", crate::fs::said(&e, "scandir", &d))) }
             continue;
         };
         for e in l.iter().filter(|e| !e.name.starts_with('.')) { let at = join!(d, e.name); if is_folder(e, &at) && crate::discover::find_skill_md(&at).is_some() { out.push(e.name.clone()) } }
@@ -213,7 +213,7 @@ fn unmanaged(cx: &Cx, path: &str, entry: Option<&Json>) -> bool {
 pub fn with_real_parent(p: &str) -> String { let r = resolve(&[p]); real(&dirname(&r)).map_or(r.clone(), |d| join!(d, basename(&r))) }
 /// `cleanAgentPath`.
 fn clean(cx: &Cx, path: &str, canonical: &str, entry: Option<&Json>, check: bool) -> R<()> {
-    let Ok(m) = std::fs::symlink_metadata(path) else { return Ok(()) };
+    let Ok(m) = crate::disk::symlink_metadata(path) else { return Ok(()) };
     if m.is_symlink() { if with_real_parent(path) == with_real_parent(canonical) { return Ok(()) } } else {
         let r = real(path);
         if r.is_some() && r == real(canonical) { return Ok(()) }
@@ -224,12 +224,12 @@ fn clean(cx: &Cx, path: &str, canonical: &str, entry: Option<&Json>, check: bool
 
 /// `usesCanonicalEntry`: whether an agent that isn't here still links to the shared copy.
 fn uses(path: &str, canonical: &str) -> bool {
-    if !std::fs::metadata(path).is_ok_and(|m| m.is_dir()) { return false }
+    if !crate::disk::metadata(path).is_ok_and(|m| m.is_dir()) { return false }
     let canonical = with_real_parent(canonical);
     let mut at = with_real_parent(path);
     let mut seen = vec![];
     while at != canonical && !seen.contains(&at) {
-        let Ok(to) = std::fs::read_link(&at) else { return false };
+        let Ok(to) = crate::disk::read_link(&at) else { return false };
         let to = to.to_string_lossy();
         let next = if is_absolute(&to) { to.into_owned() } else { join!(dirname(&at), to) };
         let Some(parent) = real(&dirname(&next)) else { return false };
@@ -267,7 +267,7 @@ pub fn remove(cx: &Cx, skills: &[String], to: &[&'static Agent], global: bool, k
         for a in agents::all().iter().filter(|a| has_scope(a) && !to.contains(a)) {
             let (p, detected) = (at(a)?, here.contains(&a));
             if p == canonical && (shared || !detected) { continue }
-            if if detected { std::fs::symlink_metadata(&p).is_ok() } else { uses(&p, &canonical) } { kept_by.push(a.name.to_string()) }
+            if if detected { crate::disk::symlink_metadata(&p).is_ok() } else { uses(&p, &canonical) } { kept_by.push(a.name.to_string()) }
         }
         let lock = if global { locks::read_global(cx)? } else { locks::read_local(&cx.cwd)? };
         let said = |k: &str| locks::skills(&lock).get(name).and_then(|e| e.get(k)).and_then(Json::as_str).filter(|s| !s.is_empty()).unwrap_or("local").to_string();

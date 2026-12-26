@@ -2,7 +2,7 @@
 //! (bytes that aren't UTF-8 become the replacement character), folders
 //! listed in byte order, and errors in Node's words.
 
-use std::fs;
+use crate::disk as fs;
 use std::io;
 
 use crate::path::{dirname, WIN};
@@ -168,7 +168,7 @@ pub fn copy_all(from: &str, to: &str) -> R<()> {
         #[cfg(unix)]
         return std::os::unix::fs::symlink(&target, to).says("symlink", to);
         #[cfg(not(unix))]
-        return if fs::metadata(from).is_ok_and(|m| m.is_dir()) { std::os::windows::fs::symlink_dir(&target, to) } else { std::os::windows::fs::symlink_file(&target, to) }.says("symlink", to);
+        return if fs::metadata(from).is_ok_and(|m| m.is_dir()) { std::os::windows::fs::symlink_dir(&target, fs::exact(to)) } else { std::os::windows::fs::symlink_file(&target, fs::exact(to)) }.says("symlink", to);
     }
     if !m.is_dir() { return fs::copy(from, to).says("copyfile", from).map(|_| ()) }
     mkdirs(to)?;

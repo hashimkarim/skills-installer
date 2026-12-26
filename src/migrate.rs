@@ -2,7 +2,7 @@
 //! `.agents/skills` (the migrate chunk). An old folder is never deleted; only
 //! links there to a skill that is already in the new place are.
 
-use std::fs::{self, Metadata};
+use crate::disk::{self as fs, Metadata};
 
 use crate::args::{flag, flag_s, Opt};
 use crate::config::Config;

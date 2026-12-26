@@ -574,7 +574,7 @@ fn pack_hash(dir: &str) -> String {
             if e.is_dir { if ![".git", "node_modules", ".next", "dist", "build", "__pycache__", ".venv", "venv"].contains(&e.name.as_str()) { walk(&full, &format!("{rel}/"), out) } continue }
             let low = e.name.to_lowercase();
             if !e.is_file || low.rfind('.').is_some_and(|i| BINARY.contains(&&low[i..])) { continue }
-            if let Ok(b) = std::fs::read(&full) { out.push((rel, crate::fs::text_of(b))) }
+            if let Ok(b) = crate::disk::read(&full) { out.push((rel, crate::fs::text_of(b))) }
         }
     }
     let mut l = Vec::new();

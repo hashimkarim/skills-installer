@@ -127,7 +127,7 @@ macro_rules! home { ($rel:literal) => { |c: &Cx| c.at_home($rel) } }
 
 fn astrbot_project(cwd: &str) -> bool { exists(&join!(cwd, "astrbot")) || exists(&join!(cwd, "data", "plugins")) }
 fn eve_project(cwd: &str) -> bool {
-    let dep = || std::fs::read_to_string(join!(cwd, "package.json")).ok().and_then(|t| crate::json::parse(&t)).is_some_and(|j| {
+    let dep = || crate::disk::read_to_string(join!(cwd, "package.json")).ok().and_then(|t| crate::json::parse(&t)).is_some_and(|j| {
         let has = |k: &str| j.get(k).and_then(|d| d.get("eve")).is_some_and(crate::json::Json::truthy);
         has("dependencies") || has("devDependencies")
     });

@@ -67,7 +67,7 @@ fn select(found: &[Skill], at: &Resolved, names: &[String], all: &Obj) -> Select
     out
 }
 /// `linksToSharedCopy`.
-fn links_to(at: &str, shared: &str) -> bool { std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) && with_real_parent(at) != with_real_parent(shared) && real(at) == real(shared) }
+fn links_to(at: &str, shared: &str) -> bool { crate::disk::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) && with_real_parent(at) != with_real_parent(shared) && real(at) == real(shared) }
 
 fn named(l: &[impl AsRef<str>]) -> String { l.iter().map(|n| pc::cyan(sanitize_metadata(n.as_ref()))).collect::<Vec<_>>().join(", ") }
 fn count(n: usize) -> String { format!("{} skill{}", pc::cyan(n.to_string()), if n == 1 { "" } else { "s" }) }

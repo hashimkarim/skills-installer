@@ -3,7 +3,7 @@
 //! given the environment's token; a GitHub repo that still needs credentials is
 //! retried through `gh`, then over SSH. Submodules are fetched when asked for.
 
-use std::fs;
+use crate::disk as fs;
 use std::time::Duration;
 
 use crate::fs::R;

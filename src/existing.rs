@@ -2,7 +2,7 @@
 //! an install without questions would (`placementResolver` in the update
 //! chunk). In a project, nothing outside of it is written to.
 
-use std::fs;
+use crate::disk as fs;
 
 use crate::agents::{self, Agent};
 use crate::config::Config;

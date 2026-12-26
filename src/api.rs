@@ -462,9 +462,9 @@ fn links(f: &Fetched, s: &Skill) -> R<Vec<String>> {
         return Ok(tree.iter().filter(|e| e.get("mode").and_then(Json::as_str) == Some("120000")).filter_map(|e| e.get("path")?.as_str()?.strip_prefix(&within)).map(String::from).collect());
     }
     if s.site.is_some() { return Ok(vec![]) }
-    if std::fs::symlink_metadata(&s.path).is_ok_and(|m| m.is_symlink()) { return Ok(vec![".".into()]) }
+    if crate::disk::symlink_metadata(&s.path).is_ok_and(|m| m.is_symlink()) { return Ok(vec![".".into()]) }
     fn walk(dir: &str, from: &str, out: &mut Vec<String>) -> R<()> {
-        if let Err(e) = std::fs::read_dir(dir) { return Err(crate::fs::said(&e, "scandir", dir)) }
+        if let Err(e) = crate::disk::read_dir(dir) { return Err(crate::fs::said(&e, "scandir", dir)) }
         for e in discover::entries(dir).unwrap_or_default() {
             let rel = format!("{from}{}", e.name);
             if e.is_link { out.push(rel) } else if e.is_dir && e.name != ".git" { walk(&crate::join!(dir, e.name), &format!("{rel}/"), out)? }

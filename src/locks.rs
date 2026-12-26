@@ -2,7 +2,7 @@
 //! them: keys sorted at every level, two-space JSON with a final newline,
 //! written to a temporary file and renamed, one process at a time.
 
-use std::fs;
+use crate::disk as fs;
 use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -40,7 +40,7 @@ fn random(bytes: usize) -> String {
 const STALE: Duration = Duration::from_secs(5);
 /// A mutex that is there already, rather than one that can't be made.
 fn taken(e: &std::io::Error) -> bool { e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) }
-fn make(path: &str) -> std::io::Result<fs::File> { fs::OpenOptions::new().write(true).create_new(true).open(path) }
+fn make(path: &str) -> std::io::Result<fs::File> { fs::OpenOptions::new().write(true).create_new(true).open(fs::exact(path)) }
 fn old(m: &fs::Metadata) -> bool { m.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|d| d > STALE) }
 #[cfg(unix)]
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool { use std::os::unix::fs::MetadataExt; a.ino() == b.ino() && a.modified().ok() == b.modified().ok() }

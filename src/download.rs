@@ -50,7 +50,7 @@ pub fn write(dir: &str, files: &Files) -> R<()> {
         let to = join!(dir, f.path);
         if !crate::place::safe(dir, &to) || to == dir { continue }
         crate::fs::mkdirs_for(&to)?;
-        std::fs::write(&to, &f.bytes).map_err(|e| crate::fs::said(&e, "open", &to))?;
+        crate::disk::write(&to, &f.bytes).map_err(|e| crate::fs::said(&e, "open", &to))?;
         crate::fs::chmod(&to, f.mode & !mask)?;
     }
     Ok(())

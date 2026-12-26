@@ -188,7 +188,7 @@ pub fn read_file(cx: &Cx, path: &str, layer: Layer) -> R<(Obj, Vec<Error>)> {
     if layer == Layer::Local && !real(path).is_some_and(|t| stays_in(&relative(&real(&cx.cwd).unwrap_or_else(|| resolve(&[&cx.cwd])), &t))) {
         return Err(unreadable(path, "local config symlink points outside the project directory"));
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES) { return Err(unreadable(path, &format!("config file exceeds maximum size of {MAX_BYTES} bytes"))) }
+    if crate::disk::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES) { return Err(unreadable(path, &format!("config file exceeds maximum size of {MAX_BYTES} bytes"))) }
     match open(path)?.data(MAX_ALIASES).map_err(|e| unreadable(path, &e))? {
         Json::Null => Ok((Obj::new(), vec![])),
         Json::Obj(o) => Ok(check(&o, path, layer)),
