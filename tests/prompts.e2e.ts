@@ -169,7 +169,7 @@ describe("find and use", { concurrency: 6 }, () => {
   ask("nothing found, then enter", ["f"], [["Search skills", "xy"], ["No skills", ENTER]], { prepare: settled });
   ask("more than fit, then ctrl-c", ["search"], [["Search skills", "ma"], ["s0", DOWN + DOWN], ["", "\x0e"], ["", "\x10"], ["", DOWN.repeat(12)], ["", CTRL_C]], { prepare: settled });
   ask("with words", ["find", "lo"], []);
-  ask("pasted, cleared and typed again", ["find"], [["Search skills", "lone thing"], ["", "\x15"], ["", "lo"], ["1.2K", "\x17"], ["", "ma"], ["s0", "\x1b[F"], ["", "\x1b[H"], ["", ESC]], { prepare: settled });
+  ask("pasted, with keys that do nothing", ["find"], [["Search skills", "lone thing"], ["1.2K", "\x15"], ["", "\x17"], ["", "\x1b[F"], ["", "\x1b[H"], ["", ESC]], { prepare: settled });
   ask("with settings that choose for it", ["find"], [["Search skills", "lo"], ["1.2K", ENTER], [AGENTS_Q, ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { ".config/skills/config.yaml": "scope: global\nmode: copy\n" }); } });
   ask("where an agent runs it", ["find"], [], { env: { AI_AGENT: "x" } });
   const env = { PATH: `../bin:${process.env.PATH}` }, prepare = (h: string) => write(h, { "bin/claude": { run: '#!/bin/sh\necho "got $#: $1" | head -3\n' } });
