@@ -45,6 +45,14 @@ const ask = (name: string, args: string[], steps: Step[], how: Ask = {}) => test
   if (how.leaves) assert.ok(x.some((l) => how.leaves!.test(l)), `nothing like ${how.leaves}\n${a.shown.at(-1)}`);
 });
 
+// As Windows 10 starts them. The real tool's own output isn't in question: Node does this for it.
+if (WIN) test("colours in a window that starts with them off", opts, async () => {
+  const h = home(), off = "import ctypes, subprocess, sys; k = ctypes.windll.kernel32; k.GetStdHandle.restype = ctypes.c_void_p; assert k.SetConsoleMode(ctypes.c_void_p(k.GetStdHandle(-11)), 3); sys.exit(subprocess.run(sys.argv[1:]).returncode)";
+  const { code, shown } = await type(["python", "-c", off, BIN, "list"], h, [], { project: false });
+  assert.equal(code, 0, shown.at(-1));
+  assert.match(shown.at(-1)!, /^‹fg=38;5;102›No project skills found/);
+});
+
 const hidden = "metadata:\n  internal: true\n", long = "What it is for, at some length, so that it doesn't fit on one line of a terminal that is a hundred columns wide, nor quite on two of them if it goes on for long enough, which it does.";
 before(async () => {
   if (opts.skip) return;

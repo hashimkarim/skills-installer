@@ -7,7 +7,7 @@ import { before, beforeEach, test } from "node:test";
 import { BIN, envOf, exec, home, Hub, ok, skillMd, write } from "./lib.ts";
 import { Net } from "./net.ts";
 
-const TO = "https://telem.skillpedia.dev/v1", VERSION = "0.1.0";
+const TO = "https://telem.skillpedia.dev/v1", VERSION = "0.1.1";
 const hub = new Hub(), web = new Net();
 const PTY = join(import.meta.dirname, "terminal.py");
 let h = "", up = true, visible = true;

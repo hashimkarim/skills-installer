@@ -55,7 +55,7 @@ or its file modes, such as Notion's, are left out on Windows, and say so.
 | **The tool's telemetry isn't sent**, by the commands or the library. The options and settings about it are taken: they decide whether audits are asked for, and turn off [this tool's own](telemetry.md) | This tool counts for itself | Stays |
 | Only `skills` is installed. `skills aliases`, which the tool doesn't have, adds `add-skill` and this project's own names, and isn't in the help | Five names is a lot to put on somebody's computer | Stays |
 | Hints and help say `skills …`, not `npx skills …` | There is no npm package | Stays |
-| `--version` says `0.1.0 (matches skills 1.12.2)` | Both numbers matter | Stays |
+| `--version` says `0.1.1 (matches skills 1.12.2)` | Both numbers matter | Stays |
 | With no `git` to run, a GitHub repo comes from its tarball | The tool fails there. A tarball leaves out submodules and files marked `export-ignore` | Stays |
 | On Windows, a program such as `git` or `ntn` is looked for on the `PATH` alone | The tool runs one that is in the current folder first, which may be somebody else's repo | Stays |
 | An archive entry that goes through a link, or lands on an earlier entry, fails the install | It could otherwise write outside its folder | Stays |
