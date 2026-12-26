@@ -142,6 +142,7 @@ fn ended(r: Result<Ran, NoRun>) -> Result<String, String> {
         Ok(r) => Err(if r.stderr.trim().is_empty() { r.stdout } else { r.stderr }),
         Err(NoRun::TimedOut) => Err(TIMED_OUT.into()),
         Err(NoRun::Missing) => Err("spawn git ENOENT".into()),
+        Err(NoRun::Refused(code)) => Err(format!("spawn git {code}")),
     }
 }
 

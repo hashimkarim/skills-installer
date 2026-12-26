@@ -117,9 +117,9 @@ const tar = tarball("top", [{ path: "SKILL.md", data: Buffer.from(skillMd("tarre
 before(() => site("files.example.com", {
   "/SKILL.md": skillMd("lone"), "/pack.zip": zip(pack), "/stored.zip": zip(pack, { store: true }), "/one.tar.gz": tar, "/one.tgz": tar, "/one.tar": tarball("top", [{ path: "SKILL.md", data: Buffer.from(skillMd("plain")) }], false),
   "/links.tar.gz": tarball("top", [{ path: "SKILL.md", data: Buffer.from(skillMd("l")) }, { path: "out", link: "/etc/passwd" }]), "/up.zip": zip([bytes("../up/SKILL.md", skillMd("up"))]), "/link.zip": zip([bytes("a/SKILL.md", skillMd("a")), { ...bytes("a/l", "SKILL.md"), mode: 0o120777 }]),
-  "/none.zip": zip([bytes("x")]), "/bad.zip": "PK\u0003\u0004no", "/page.zip": "<html>", "/empty.zip": "", "/lost.zip": { status: 404 }, "/down.zip": { status: 503 }, "/moved.zip": { status: 302, headers: { location: "https://files.example.com/pack.zip" } }, "/many.zip": zip(Array.from({ length: 1001 }, (_, i) => bytes(`f/${i}`))),
+  "/none.zip": zip([bytes("x")]), "/bad.zip": "PK\u0003\u0004no", "/page.zip": "<html>", "/empty.zip": "", "/nothing.zip": { status: 204 }, "/lost.zip": { status: 404 }, "/down.zip": { status: 503 }, "/moved.zip": { status: 302, headers: { location: "https://files.example.com/pack.zip" } }, "/many.zip": zip(Array.from({ length: 1001 }, (_, i) => bytes(`f/${i}`))),
 }));
-for (const f of ["SKILL.md", "pack.zip", "stored.zip", "one.tar.gz", "one.tgz", "one.tar", "links.tar.gz", "up.zip", "link.zip", "none.zip", "bad.zip", "page.zip", "empty.zip", "lost.zip", "down.zip", "pack.zip?token=secret", "many.zip"]) run("", add(`https://files.example.com/${f}`));
+for (const f of ["SKILL.md", "pack.zip", "stored.zip", "one.tar.gz", "one.tgz", "one.tar", "links.tar.gz", "up.zip", "link.zip", "none.zip", "bad.zip", "page.zip", "empty.zip", "nothing.zip", "lost.zip", "down.zip", "pack.zip?token=secret", "many.zip"]) run("", add(`https://files.example.com/${f}`));
 run("", add("https://files.example.com/pack.zip", "-s", "two", "--copy"));
 run("", add("https://user:pass@files.example.com/pack.zip"));
 run("", ["add", "https://files.example.com/pack.zip", "-l"]);
@@ -169,6 +169,8 @@ case_("not signed in", add("notion"), "echo 'Not logged in' >&2; exit 1");
 case_("that says something else", add("notion"), "echo nonsense");
 case_("with a broken list", add("notion"), { "/v1/ai/plugins": { results: [{ id: "a" }], has_more: false, next_cursor: null } });
 test("add notion with no ntn", opts, () => same(add("notion", "-g"), { either: true, leaves: false, env: web.env }));
+/** Folders on PATH before the usual ones, each with a program that may not be run, or may. */
+for (const [name, dirs] of [["that may not be run", ["bad"]], ["that may not be run, and one further on that may", ["bad", "bin"]]] as const) test(`add notion with an ntn ${name}`, opts, () => same(add("notion", "-g"), { either: true, leaves: false, env: { ...web.env, PATH: [...dirs.map((d) => `../${d}`), process.env.PATH].join(delimiter) }, project: true, prepare: (h) => { ntn(full)(h); write(h, { "bad/ntn": "#!/bin/sh\nexit 9\n" }); } }));
 case_("told what it runs", ["add", "notion", "-l"], full, { SKILLS_DEBUG: "1" });
 test("notion skills, then update", opts, async () => {
   const seed = home(AGENTS); ntn(full)(seed);

@@ -29,10 +29,10 @@ impl Env {
 pub struct Ran { pub code: i32, pub stdout: String, pub stderr: String }
 /// Why a program gave no answer.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum NoRun { Missing, TimedOut }
+pub enum NoRun { Missing, /** It is there and can't be started: the system's code for why. */ Refused(&'static str), TimedOut }
 /// Runs a program with no stdin and keeps what it prints.
 pub fn run(cmd: &str, args: &[&str], env: &Env, limit: Duration) -> Result<Ran, NoRun> {
-    let mut child = Command::new(program(cmd, env)).args(args).env_clear().envs(&env.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| NoRun::Missing)?;
+    let mut child = Command::new(program(cmd, env)).args(args).env_clear().envs(&env.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| match crate::fs::named(&e).0 { "ENOENT" => NoRun::Missing, code => NoRun::Refused(code) })?;
     fn read(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let mut all = Vec::new();
@@ -48,9 +48,18 @@ pub fn run(cmd: &str, args: &[&str], env: &Env, limit: Duration) -> Result<Ran, 
         std::thread::sleep(Duration::from_millis(3));
     }
 }
+/// Whether this file may be run.
+fn runs(p: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return std::ffi::CString::new(p.to_string_lossy().as_bytes()).is_ok_and(|c| /* SAFETY: a nul-ended path the call only reads. */ unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0);
+    #[cfg(not(unix))]
+    p.is_file()
+}
 /// `cmd` on the PATH the child will have: the parent's is searched otherwise once the environment is replaced.
+/// One that may not be run is passed over, unless there is no other.
 fn program(cmd: &str, env: &Env) -> String {
     if cmd.contains(['/', '\\']) { return cmd.into() }
     let names: &[&str] = if WIN { &[".exe", ""] } else { &[""] };
-    std::env::split_paths(env.get("PATH").unwrap_or("")).flat_map(|d| names.iter().map(move |n| d.join(format!("{cmd}{n}")))).find(|p| p.is_file()).map_or_else(|| cmd.into(), |p| p.to_string_lossy().into_owned())
+    let all: Vec<std::path::PathBuf> = std::env::split_paths(env.get("PATH").unwrap_or("")).flat_map(|d| names.iter().map(move |n| d.join(format!("{cmd}{n}")))).filter(|p| p.is_file()).collect();
+    all.iter().find(|p| runs(p)).or(all.first()).map_or_else(|| cmd.into(), |p| p.to_string_lossy().into_owned())
 }

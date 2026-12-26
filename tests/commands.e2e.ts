@@ -52,6 +52,8 @@ before(async () => {
   web.hosts["www.skills.sh"] = (url) => (url.pathname === "/tele/audit" ? { body: audits[url.searchParams.get("source")!] ?? {} } : undefined);
   const md = skillMd("one");
   web.hosts["docs.example.com"] = (url) => ({ "/.well-known/skills/index.json": { body: { skills: [{ name: "one", description: "About one", files: ["SKILL.md", "more/x.md"] }, { name: "two", description: "About two", files: ["SKILL.md"] }] } }, "/.well-known/skills/one/SKILL.md": { body: md }, "/.well-known/skills/one/more/x.md": { body: "x" }, "/.well-known/skills/two/SKILL.md": { body: skillMd("Two Named") } })[url.pathname];
+  web.hosts["empty.example.com"] = (url) => (url.pathname === "/.well-known/skills/index.json" ? { body: { skills: [] } } : undefined);
+  web.hosts["odd.example.com"] = (url) => (url.pathname === "/.well-known/skills/index.json" ? { body: { skills: [{ name: "Bad Name", description: "x", files: ["SKILL.md"] }] } } : undefined);
   web.hosts["files.example.com"] = (url) => (url.pathname === "/SKILL.md" ? { body: md } : undefined);
 });
 
@@ -87,7 +89,7 @@ const folder = files({ "proj/pack/skills/one/SKILL.md": skillMd("one"), "proj/pa
 describe("use", { concurrency: 8 }, () => {
   for (const args of [["o/pack@one"], ["o/pack", "--skill", "one"], ["o/pack", "-s", "ONE"], ["o/pack@one", "-s", "One"], ["o/pack@one", "-s", "two"], ["o/pack"], ["o/pack@nope"], ["o/pack@secret"], ["o/pack@three"], ["o/pack@three", "--full-depth"], ["o/pack#dev@one"], ["o/pack#gone@one"], ["o/pack/skills/one"], ["o/pack/skills/gone"], ["https://github.com/o/pack/tree/dev/skills/two"], ["o/lone"], ["o/bare"], ["o/none"], ["o/lost"], ["o/same@a-b"], ["o/same@a b"], ["o/hidden@one"],
     ["vercel-labs/pack@one"], ["vercel-labs/pack@two"], ["vercel-labs/pack"], ["vercel-labs/pack@nope"], ["vercel-labs/pack@one", "--full-depth"], ["vercel-labs/pack/skills/two"],
-    ["https://docs.example.com"], ["https://docs.example.com", "-s", "one"], ["https://docs.example.com", "-s", "two named"], ["https://docs.example.com", "-s", "nope"], ["https://files.example.com/SKILL.md"], ["https://nothing.example.com"], ["https://files.example.com/gone.zip"],
+    ["https://docs.example.com"], ["https://docs.example.com", "-s", "one"], ["https://docs.example.com", "-s", "two named"], ["https://docs.example.com", "-s", "nope"], ["https://files.example.com/SKILL.md"], ["https://nothing.example.com"], ["https://empty.example.com"], ["https://empty.example.com", "-s", "one"], ["https://odd.example.com"], ["https://files.example.com/gone.zip"],
     [], ["a", "b"], ["o/pack", "--nope"], ["o/pack", "-s"], ["o/pack", "-s", "a", "-s", "b"], ["o/pack@one", "--agent", "*"], ["o/pack@one", "--agent", "claude-code", "codex"], ["o/pack@one", "--agent", "claud", "*"], ["o/pack@one", "--agent", "cursor"], ["o/pack@one", "--agent"], ["--help"], ["-h", "x"], ["", "x"],
   ]) use("", args);
   for (const args of [["./pack@one"], ["./pack", "-s", "one"], ["./pack"], ["./lone"], ["./low"], ["./gone"], ["./pack/skills/one"], ["./pack", "-s", "one", "--no-config"]]) use("", args, { prepare: folder });

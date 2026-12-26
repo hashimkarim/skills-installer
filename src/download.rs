@@ -23,6 +23,7 @@ pub fn get(cx: &Cx, url: &str, max: &Max) -> R<Got> {
     let most = limit(cx, "SKILLS_DOWNLOAD_MAX_BYTES", max.download);
     let res = cx.f.site(url, &[], Duration::from_secs(30), most).map_err(|e| match e { Failed::TooLarge => coded!(SKILLS_DOWNLOAD_TOO_LARGE, "Download is larger than {most} bytes. Set SKILLS_DOWNLOAD_MAX_BYTES to override."), e => e.said() })?;
     if !res.ok() { return Err(coded!(SKILLS_DOWNLOAD_HTTP_ERROR, "Download failed with HTTP {}", res.status)) }
+    if matches!(res.status, 204 | 205) { return Err(coded!(SKILLS_DOWNLOAD_NO_BODY, "Download response has no body")) }
     if res.body.is_empty() { return Err(coded!(SKILLS_DOWNLOAD_EMPTY, "Downloaded URL is empty")) }
     let scratch = Scratch::named("skills-download-")?;
     let text = crate::fs::text_of(res.body.clone());

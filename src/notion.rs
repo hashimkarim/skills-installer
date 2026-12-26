@@ -45,6 +45,7 @@ fn ntn(cx: &Cx, args: &[&str]) -> R<String> {
         Ok(r) if r.stdout.len() + r.stderr.len() > MAX_OUTPUT => Err(coded!(SKILLS_NOTION_API_OUTPUT_TOO_LARGE, "ntn api output exceeded 10 MiB")),
         Ok(r) if r.code == 0 => Ok(r.stdout),
         Ok(r) => { let said = strip_escapes(&r.stderr); let said = crate::js::trim(&said); Err(coded!(SKILLS_NOTION_API_FAILED, "ntn api failed{}", if said.is_empty() { format!(" with exit code {}", r.code) } else { format!(": {said}") })) }
+        Err(NoRun::Refused(code)) => Err(coded!(SKILLS_NOTION_CLI_START_FAILED, "Unable to start ntn: spawn ntn {code}")),
         Err(NoRun::TimedOut) => Err(coded!(SKILLS_NOTION_API_TIMEOUT, "ntn api timed out after 30 seconds")),
         Err(NoRun::Missing) => Err(coded!(SKILLS_NOTION_CLI_MISSING, "Notion CLI (ntn) is required. Install it from:\nhttps://developers.notion.com/cli/get-started/overview\nThen run `ntn login`.")),
     }

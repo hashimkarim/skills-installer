@@ -71,6 +71,7 @@ describe("git", { concurrency: 8 }, () => {
   run("with settings in GIT_CONFIG_PARAMETERS", ["add", url, "-g", "-y"], { GIT_CONFIG_PARAMETERS: `'url.${to}.insteadOf'='https://git.example.com/' 'protocol.file.allow'='always'` }, { prepare: none });
   run("with GIT_SSH_COMMAND", ["add", "git@git.example.com:o/pack.git", "-g", "-y"], { GIT_SSH_COMMAND: "echo called >> \"$HOME/ssh.txt\"; false" }, { leaves: false });
   run("inside another repo", ["add", "o/pack", "-g", "-y"], { GIT_DIR: "/nowhere", GIT_WORK_TREE: "/nowhere", GIT_INDEX_FILE: "/nowhere/i" });
+  if (process.platform !== "win32") run("with a git that may not be run, and one further on that may", ["add", url, "-g", "-y"], { ...two, PATH: `../bad${delimiter}bad${delimiter}${process.env.PATH}` }, { prepare: (h: string) => write(h, { "bad/git": "#!/bin/sh\nexit 9\n" }) });
   run("with no git to run", ["add", url, "-g", "-y"], { PATH: "/nowhere" }, { leaves: false, words: "how a missing program is told of is Node's" });
 });
 
