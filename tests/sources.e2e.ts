@@ -2,7 +2,7 @@
 // CLI: other git hosts, local folders, websites, downloads and Notion.
 // Opt-in: see parity.e2e.ts.
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { before, describe, test } from "node:test";
 import { AGENTS, from, type How, lay, opts, same } from "./both.ts";
@@ -86,9 +86,13 @@ before(() => {
   site("odd.example.com", { [INDEX]: { body: { $schema: "https://example.com/other", skills: [] } } });
   site("packed.example.com", { [INDEX]: v2(listed("packed", tgz, "/packed.tar.gz", "archive"), listed("broken", "PKnot a zip", "/broken.zip", "archive")), "/packed.tar.gz": tgz, "/broken.zip": "PKnot a zip" });
   site("big.example.com", { [INDEX]: { body: `{"skills":[],"x":"${"x".repeat(1_100_000)}"}` } });
+  // Fields that aren't an entry's own, some of them names the tool uses itself.
+  const stray = { files: ["x.md"], baseUrl: "https://evil.example.com", wellKnownPath: "/x", artifactUrl: "https://evil.example.com/x.md", version: "9", indexEntry: { name: "x" }, more: 1 };
+  site("stray.example.com", { [INDEX]: v2({ ...listed("one", one), ...stray }, { ...listed("zipped", zipped, "/zipped.zip", "archive"), ...stray }), "/one.md": one, "/zipped.zip": zipped, "/x/one/x.md": "x" });
+  site("stray-old.example.com", { [OLD]: { body: { skills: [{ name: "one", description: "About one", ...stray, files: ["SKILL.md"], type: "archive", url: "/x", digest: "sha256:0" }] } }, "/.well-known/skills/one/SKILL.md": one });
   site("www.skills.sh", { ["/p/abc" + INDEX]: { status: 429 } });
 });
-for (const source of ["https://docs.example.com", "docs.example.com", "https://docs.example.com/", "https://docs.example.com#@one", "https://docs.example.com#@nope", "https://old.example.com", "https://missing.example.com", "https://scoped.example.com/team", "https://scoped.example.com/other", "https://scoped.example.com", "https://wrong.example.com", "https://odd.example.com", "https://packed.example.com", "https://big.example.com", "https://www.skills.sh/p/abc", "https://nothing.example.com"]) run("", add(source));
+for (const source of ["https://docs.example.com", "docs.example.com", "https://docs.example.com/", "https://docs.example.com#@one", "https://docs.example.com#@nope", "https://old.example.com", "https://missing.example.com", "https://scoped.example.com/team", "https://scoped.example.com/other", "https://scoped.example.com", "https://wrong.example.com", "https://odd.example.com", "https://packed.example.com", "https://big.example.com", "https://www.skills.sh/p/abc", "https://nothing.example.com", "https://stray.example.com", "https://stray-old.example.com"]) run("", add(source));
 run("", add("https://docs.example.com", "-s", "two", "zipped", "--copy"));
 run("", add("https://docs.example.com", "-s", "hidden"));
 run("", add("https://docs.example.com", "--exclude", "z*", "--include-internal"));
@@ -107,6 +111,14 @@ describe("then update", { concurrency: 8 }, () => {
     now = skillMd("one", "newer"); gone = true;
   });
   for (const args of [["update"], ["check"], ["update", "one"], ["update", "older"], ["update", "--source", "https://moving.example.com"], ["update", "--discover"], ["update", "--prune"], ["install", "--force"], ["ls", "--json"]]) test(args.join(" "), opts, async () => { for (const project of [false, true]) await same(args, { either: true, project, env: web.env, prepare: from(seed) }); });
+  // Held to the lock: "older" is still what it was, "one" is newer and "two" is gone.
+  const eve = (h: string) => write(h, { "proj/agent/agent.ts": "", "proj/agent/subagents/a/agent.ts": "", "proj/package.json": '{"dependencies":{"eve":"1"}}' });
+  for (const keep of [["older"], ["one"], ["older", "one"], ["two"]]) for (const args of [[], ["-a", "claude-code"], ["-a", "eve", "claude-code"]]) test(`install --frozen-lockfile ${args.join(" ")} of ${keep}`, opts, () => same(["install", "--frozen-lockfile", "--force", ...args], { either: true, project: true, env: web.env, prepare: (h) => {
+    from(seed)(h); eve(h);
+    const at = join(h, "proj/skills-lock.json"), l = JSON.parse(readFileSync(at, "utf8"));
+    for (const n of Object.keys(l.skills)) if (!keep.includes(n)) delete l.skills[n];
+    writeFileSync(at, JSON.stringify(l, null, 2) + "\n");
+  } }));
 });
 });
 
