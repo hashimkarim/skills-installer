@@ -59,7 +59,8 @@ fn runs(p: &std::path::Path) -> bool {
 /// One that may not be run is passed over, unless there is no other.
 fn program(cmd: &str, env: &Env) -> String {
     if cmd.contains(['/', '\\']) { return cmd.into() }
-    let names: &[&str] = if WIN { &[".exe", ""] } else { &[""] };
+    // As Node: never the shell script that npm leaves beside a program's `.cmd`.
+    let names: &[&str] = if WIN { &[".com", ".exe"] } else { &[""] };
     let all: Vec<std::path::PathBuf> = std::env::split_paths(env.get("PATH").unwrap_or("")).flat_map(|d| names.iter().map(move |n| d.join(format!("{cmd}{n}")))).filter(|p| p.is_file()).collect();
     all.iter().find(|p| runs(p)).or(all.first()).map_or_else(|| cmd.into(), |p| p.to_string_lossy().into_owned())
 }

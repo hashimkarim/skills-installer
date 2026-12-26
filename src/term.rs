@@ -148,6 +148,8 @@ mod sys {
     }
 }
 #[cfg(windows)]
+pub use sys::{follow_escapes, size};
+#[cfg(windows)]
 mod sys {
     use std::io::Read;
     use std::os::windows::io::{AsRawHandle, RawHandle};
@@ -158,6 +160,26 @@ mod sys {
         fn GetConsoleMode(h: RawHandle, mode: *mut u32) -> i32;
         fn SetConsoleMode(h: RawHandle, mode: u32) -> i32;
         fn WaitForSingleObject(h: RawHandle, ms: u32) -> u32;
+        fn GetConsoleScreenBufferInfo(h: RawHandle, info: *mut Screen) -> i32;
+    }
+    /// `CONSOLE_SCREEN_BUFFER_INFO`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Screen { size: [i16; 2], cursor: [i16; 2], colours: u16, /** Left, top, right, bottom. */ window: [i16; 4], most: [i16; 2] }
+    /// The columns and rows of the window stdout is in.
+    pub fn size() -> Option<(usize, usize)> {
+        let mut s = Screen::default();
+        // SAFETY: the handle is this process's own, and the call only fills in `s`.
+        if unsafe { GetConsoleScreenBufferInfo(std::io::stdout().as_raw_handle(), &mut s) } == 0 { return None }
+        Some((usize::try_from(s.size[0]).ok().filter(|c| *c > 0)?, usize::try_from(s.window[3] - s.window[1] + 1).ok()?))
+    }
+    /// Has the window follow colours and cursor moves, which older ones print as text until they are told.
+    pub fn follow_escapes() {
+        for h in [std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+            let mut was = 0;
+            // SAFETY: as above.
+            unsafe { if GetConsoleMode(h, &mut was) != 0 { SetConsoleMode(h, was | 4); } }
+        }
     }
     fn stdin() -> RawHandle { std::io::stdin().as_raw_handle() }
     pub fn raw() -> Option<Mode> {

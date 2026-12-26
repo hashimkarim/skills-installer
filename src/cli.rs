@@ -21,6 +21,8 @@ fn help() { ui::out(&painted(include_str!("text/help.txt"))) }
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let env = Env::of_process();
+    #[cfg(windows)]
+    crate::term::follow_escapes();
     ui::init(&env, &args);
     let done = std::panic::catch_unwind(|| start(&args, &env)).unwrap_or_else(|why| if why.is::<NobodyThere>() { Ok(()) } else { std::panic::resume_unwind(why) });
     match done {

@@ -281,9 +281,10 @@ pub fn size() -> Option<(usize, usize)> {
         // SAFETY: `winsize` is plain numbers, and the call only writes into it.
         let mut w: libc::winsize = unsafe { std::mem::zeroed() };
         let r = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut w) };
-        if r == 0 && w.ws_col > 0 { return Some((w.ws_col.into(), w.ws_row.into())) }
+        (r == 0 && w.ws_col > 0).then(|| (w.ws_col.into(), w.ws_row.into()))
     }
-    None
+    #[cfg(windows)]
+    crate::term::size()
 }
 pub fn columns() -> usize { size().map_or(80, |s| s.0) }
 
