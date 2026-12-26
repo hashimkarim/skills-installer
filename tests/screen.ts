@@ -10,10 +10,11 @@ export class Screen {
   private x = 0; private y = 0;
   private pen: Pen = {};
   cursor = true;
-  private readonly cols: number; private readonly rows: number;
+  private cols: number; private rows: number;
   constructor(cols: number, rows: number) { this.cols = cols; this.rows = rows; }
-  private get top() { return Math.max(0, this.lines.length - this.rows); }
-  private down() { this.y++; while (this.lines.length <= this.y) this.lines.push([]); }
+  /** The first line in the window. What has scrolled away stays away. */
+  private top = 0;
+  private down() { this.y++; while (this.lines.length <= this.y) this.lines.push([]); this.top = Math.max(this.top, this.y - this.rows + 1); }
   private sgr(codes: number[]) {
     for (let i = 0; i < codes.length; i++) {
       const c = codes[i];
@@ -24,6 +25,7 @@ export class Screen {
       else this.pen[(c >= 40 && c < 50) || c >= 100 ? "bg" : "fg"] = String(c);
     }
   }
+  resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; this.top = Math.max(this.top, this.y - rows + 1); }
   write(text: string) {
     for (const [t, csi, args = "", final] of text.matchAll(/\x1b(\[)([0-9;?]*)([A-Za-z])|\x1b.|[\s\S]/gu)) {
       const n = Number(args) || 1, line = this.lines[this.y];
@@ -33,9 +35,11 @@ export class Screen {
         case "C": this.x = Math.min(this.cols - 1, this.x + n); break;
         case "D": this.x = Math.max(0, Math.min(this.x, this.cols - 1) - n); break;
         case "G": this.x = n - 1; break;
+        case "H": { const [r, c] = args.split(";").map(Number); this.y = this.top + (r || 1) - 1; this.x = (c || 1) - 1; while (this.lines.length <= this.y) this.lines.push([]); break; }
         case "J": if (args === "2") { this.lines.length = this.top + 1; this.lines[this.top] = []; } else { line.length = Math.min(line.length, this.x); this.lines.length = this.y + 1; } break;
         case "K": if (args === "2") line.length = 0; else line.length = Math.min(line.length, this.x); break;
         case "m": this.sgr(args.split(";").map(Number)); break;
+        case "c": case "n": case "t": break; // a Windows terminal asking about the one it is in
         case "h": case "l": if (args === "?25") this.cursor = final === "h"; break;
         default: throw new Error(`the screen doesn't know ${JSON.stringify(t)}`);
       }

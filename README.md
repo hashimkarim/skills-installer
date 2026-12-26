@@ -64,7 +64,8 @@ The last one decides whether something is ported: it gives the same
 arguments to both programs, each in a throwaway home folder, and compares
 everything they print and leave behind. It fetches the real tool from npm,
 and a few cases use real repos on GitHub. The tests need Node 22.20 or newer,
-and Python 3 for the prompts; the program needs neither.
+and Python 3 for the prompts, on Windows with `pywinpty` and `pyte`; the program
+needs neither.
 
 ## License
 

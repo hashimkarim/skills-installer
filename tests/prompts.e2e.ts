@@ -1,6 +1,7 @@
 // Every question the real skills CLI asks, asked by both in a terminal and
 // answered with the same keys: what is on screen before each key, and what is
-// left at the end. Opt-in: see parity.e2e.ts. Needs python3, for a terminal.
+// left at the end. Opt-in: see parity.e2e.ts. Needs Python, for a terminal, and
+// on Windows pywinpty and pyte.
 import { strict as assert } from "node:assert";
 import { mkdirSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -10,19 +11,25 @@ import { BIN, envOf, exec, type Files, home, Hub, ok, realPackage, said, skillMd
 import { Net } from "./net.ts";
 import { Screen } from "./screen.ts";
 
-const opts = { ...slow, skip: slow.skip || (process.platform === "win32" && "no terminal to be had") };
+const WIN = process.platform === "win32", opts = slow;
 const hub = new Hub(), web = new Net();
 const UP = "\x1b[A", DOWN = "\x1b[B", LEFT = "\x1b[D", ENTER = "\r", ESC = "\x1b", CTRL_C = "\x03", BACK = "\x7f", SPACE = " ";
 /** What to type, or what must have come since the last key and then what to type. A pair of numbers: the terminal's new size. */
 type Step = string | [see: string, keys: string | [number, number]];
 type Ask = { agents?: string[]; project?: boolean; prepare?: (h: string) => void; env?: NodeJS.ProcessEnv; cols?: number; rows?: number; leaves?: RegExp; tidy?: (t: string) => string };
 
-const PTY = new URL("terminal.py", import.meta.url).pathname;
-async function type(argv: string[], h: string, steps: Step[], { project = true, env = {}, cols = 100, rows = 60, tidy = (t) => t }: Ask) {
+/** Wide enough for a path in the temporary folder, which is a long one on Windows. */
+const WIDE = WIN ? 160 : 100;
+const PTY = join(import.meta.dirname, "terminal.py");
+async function type(argv: string[], h: string, steps: Step[], { project = true, env = {}, cols = WIDE, rows = 60, tidy = (t) => t }: Ask) {
   const job = { argv, cwd: project ? join(h, "proj") : h, env: { ...envOf(h, { DISABLE_TELEMETRY: "1", TERM: "xterm-256color", ...web.env, ...env }) }, cols, rows, steps: steps.map((s) => (typeof s === "string" ? ["", s] : s)) };
-  const { out, typed, code } = JSON.parse(ok(await exec("python3", [PTY, JSON.stringify(job)], h, process.env))) as { out: string[]; typed: number; code: number | null };
+  const { out, typed, code } = JSON.parse(ok(await exec(WIN ? "python" : "python3", ["-X", "utf8", PTY, JSON.stringify(job)], h, process.env))) as { out: string[]; typed: number; code: number | null };
   const screen = new Screen(cols, rows);
-  return { code, typed, shown: out.map((t) => tidy(said(screen.write(t).show(), h))) };
+  return { code, typed, shown: out.map((t, i) => {
+    const shown = tidy(said(screen.write(t).show(), h)), keys = steps[i]?.[1];
+    if (Array.isArray(keys)) screen.resize(...keys);
+    return shown;
+  }) };
 }
 const ask = (name: string, args: string[], steps: Step[], how: Ask = {}) => test(`${args.join(" ")}: ${name}`, opts, async () => {
   const homes = [home(how.agents ?? AGENTS), home(how.agents ?? AGENTS)];
@@ -117,10 +124,11 @@ describe("add", { concurrency: 6 }, () => {
   ask("with audits, in the project", ["add", "o/pack", "--audit"], [["Select skills", SPACE], ["", ENTER], ...usual], { prepare: settled });
   ask("some of a website's", ["add", "https://site.example.com", "-a", "codex"], [["Select skills", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [SCOPE, ENTER], [GO, ENTER]], { prepare: settled, leaves: /skills\/two/ });
   ask("escape at a website's", ["add", "https://site.example.com"], [["Select skills", "t"], ["", ESC]], { prepare: settled });
+  // On Windows a program has to be an .exe, which the stand-in for Notion's isn't.
   const notion = { env: { PATH: `${NTN}${delimiter}${process.env.PATH}` }, prepare: settled };
-  ask("one of the packs", ["add", "notion", "-g", "-a", "codex"], [["Select Notion packs", SPACE], ["", ENTER], [GO, ENTER]], { ...notion, leaves: /skills\/a1/ });
-  ask("two packs", ["add", "notion", "-g", "-a", "codex", "--copy"], [["Select Notion packs", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], notion);
-  ask("none of the packs, then escape", ["add", "notion"], [["Select Notion packs", ENTER], ["", ESC]], notion);
+  if (!WIN) ask("one of the packs", ["add", "notion", "-g", "-a", "codex"], [["Select Notion packs", SPACE], ["", ENTER], [GO, ENTER]], { ...notion, leaves: /skills\/a1/ });
+  if (!WIN) ask("two packs", ["add", "notion", "-g", "-a", "codex", "--copy"], [["Select Notion packs", DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], notion);
+  if (!WIN) ask("none of the packs, then escape", ["add", "notion"], [["Select Notion packs", ENTER], ["", ESC]], notion);
   ask("in an Eve project", ["add", "o/lone"], [["Detected an eve project", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x", "proj/agent/subagents/helper/x": "x", "proj/agent/subagents/other/x": "x" }); } });
   ask("no to the Eve project", ["add", "o/lone"], [["Detected an eve project", "n"], ...usual], { prepare: (h) => { settled(h); write(h, { "proj/package.json": '{"dependencies":{"eve":"1"}}', "proj/agent/instructions.md": "x" }); } });
   ask("with agents ruled out by the settings", ["add", "o/lone"], usual, { prepare: (h) => { settled(h); write(h, { "proj/skills.config.yaml": "agents:\n  exclude: [codex, cursor, windsurf]\n" }); } });
@@ -128,7 +136,7 @@ describe("add", { concurrency: 6 }, () => {
   ask("in a plain terminal", ["add", "o/lone"], usual, { prepare: settled, env: { TERM: "linux" } });
   ask("where an agent runs it", ["add", "o/lone"], [], { prepare: settled, env: { AI_AGENT: "claude-code" } });
   ask("in CI", ["add", "o/lone"], usual, { prepare: settled, env: { CI: "1" } });
-  ask("the terminal made smaller", ["add", "o/pack", "-g"], [["Select skills", [60, 30]], ["", DOWN], ["", SPACE], ["", ENTER], [AGENTS_Q, ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
+  ask("the terminal made smaller", ["add", "o/pack", "-p"], [["Select skills", [60, 30]], ["", DOWN], ["", SPACE], ["", ENTER], [AGENTS_Q, ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
 });
 
 describe("remove, update and sync", { concurrency: 6 }, () => {
@@ -172,7 +180,7 @@ describe("find and use", { concurrency: 6 }, () => {
   ask("pasted, with keys that do nothing", ["find"], [["Search skills", "lone thing"], ["1.2K", "\x15"], ["", "\x17"], ["", "\x1b[F"], ["", "\x1b[H"], ["", ESC]], { prepare: settled });
   ask("with settings that choose for it", ["find"], [["Search skills", "lo"], ["1.2K", ENTER], [AGENTS_Q, ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { ".config/skills/config.yaml": "scope: global\nmode: copy\n" }); } });
   ask("where an agent runs it", ["find"], [], { env: { AI_AGENT: "x" } });
-  const env = { PATH: `../bin:${process.env.PATH}` }, prepare = (h: string) => write(h, { "bin/claude": { run: '#!/bin/sh\necho "got $#: $1" | head -3\n' } });
+  const env = { PATH: `../bin${delimiter}${process.env.PATH}` }, prepare = (h: string) => write(h, { "bin/claude": { run: '#!/bin/sh\necho "got $#: $1" | head -3\n' } });
   ask("no to a flagged one", ["use", "o/lone", "--audit", "-a", "claude-code"], [["anyway?", ENTER]], { env, prepare });
   ask("yes to a flagged one", ["use", "o/lone", "--audit", "-a", "claude-code"], [["anyway?", "y"]], { env, prepare });
   ask("nobody asked without an agent", ["use", "o/lone", "--audit"], []);

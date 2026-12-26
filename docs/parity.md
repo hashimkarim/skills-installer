@@ -45,11 +45,8 @@ else: not to skills.sh, not to raw files, and not on to another host when an
 answer redirects. A GitLab token goes through git to its own GitLab.
 `environment` and `offline` check who was told.
 
-## Not checked yet
-
-- **Prompts on Windows.** CI runs every other case on Linux, macOS and Windows,
-  but the prompt cases, and telemetry's, need a Unix terminal. Somebody has to
-  try those by hand.
+CI runs the cases on Linux, macOS and Windows. The ones that need a Unix shell
+or its file modes, such as Notion's, are left out on Windows, and say so.
 
 ## Differences
 
@@ -60,6 +57,7 @@ answer redirects. A GitLab token goes through git to its own GitLab.
 | Hints and help say `skills …`, not `npx skills …` | There is no npm package | Stays |
 | `--version` says `0.1.0 (matches skills 1.12.2)` | Both numbers matter | Stays |
 | With no `git` to run, a GitHub repo comes from its tarball | The tool fails there. A tarball leaves out submodules and files marked `export-ignore` | Stays |
+| On Windows, a program such as `git` or `ntn` is looked for on the `PATH` alone | The tool runs one that is in the current folder first, which may be somebody else's repo | Stays |
 | An archive entry that goes through a link, or lands on an earlier entry, fails the install | It could otherwise write outside its folder | Stays |
 | An error the tool doesn't expect has no stack trace, and wording that is Node's own (JSON that can't be read, a program that isn't there) is ours | They are the engine's words | Stays |
 | A spinner writes nothing when the output isn't a terminal | The tool writes its frames into the file or pipe | Stays |
