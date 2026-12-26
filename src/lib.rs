@@ -6,6 +6,7 @@
 
 mod add;
 mod agents;
+mod aliases;
 mod api;
 mod archive;
 mod args;

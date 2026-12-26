@@ -6,7 +6,7 @@ use crate::fs::{Error, R};
 use crate::prompt::NobodyThere;
 use crate::run::Env;
 use crate::ui::{self, sgr};
-use crate::{add, coded, config_command, find, init, install, list, remove, sync, telemetry, update, use_command};
+use crate::{add, aliases, coded, config_command, find, init, install, list, remove, sync, telemetry, update, use_command};
 
 fn painted(text: &str) -> String {
     let mut t = text.to_string();
@@ -77,6 +77,7 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
         }
         "remove" | "rm" | "r" => { let (names, o) = remove::parse(rest)?; let c = config(cx, rest, o.no_config, o.no_telemetry, None)?; remove::run(cx, names, o, &c) }
         "config" => config_command::run(cx, rest),
+        "aliases" => aliases::run(cx, rest),
         "find" | "search" | "f" | "s" => {
             let (o, errors) = find::parse(rest);
             if errors.is_empty() {

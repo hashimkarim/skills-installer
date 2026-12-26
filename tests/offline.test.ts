@@ -3,7 +3,7 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { BIN, type Entry, envOf, exec, github, home, ok, type Repo, snapshot, temp, treeOf } from "./lib.ts";
 
@@ -24,11 +24,6 @@ const add = (...names: string[]) => ["add", URL_, "-g", ...names.flatMap((n) => 
 const GLOBAL = (h: string) => join(h, ".agents", ".skill-lock.json");
 const lock = (p: string) => JSON.parse(readFileSync(p, "utf8"));
 const fileHash = (data: Buffer) => createHash("sha256").update(`SKILL.md\0${data.length}\0`).update(data).digest("hex");
-
-test("every name it is installed under runs the same command", async () => {
-  const h = home(), say = async (name: string, ...args: string[]) => ok(await exec(join(dirname(BIN), name + extname(BIN)), args, h, envOf(h)));
-  for (const name of ["add-skill", "skillpedia", "sp", "skp"]) for (const args of [["--version"], ["--help"], ["list", "--json"]]) assert.equal(await say(name, ...args), await say("skills", ...args), name);
-});
 
 async function withGitHub(repo: Repo, opts: Parameters<typeof github>[1], body: (gh: Awaited<ReturnType<typeof github>>) => Promise<void>) {
   const gh = await github({ [NAME]: repo }, opts);

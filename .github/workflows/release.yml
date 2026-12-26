@@ -38,8 +38,6 @@ jobs:
           name="skills-installer-$TARGET"; mkdir "$name"
           exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
           cp "target/$TARGET/release/skills$exe" README.md LICENSE* "$name/"
-          # One program under every name: links, which a tar keeps as links.
-          for as in add-skill skillpedia sp skp; do ln "$name/skills$exe" "$name/$as$exe"; done
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v7
         with:
