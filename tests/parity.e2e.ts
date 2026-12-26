@@ -196,6 +196,7 @@ test("list where nothing is installed, and where the lock file is broken", opts,
 for (const args of [["one"], ["one", "two"], ["ONE"], ["-s", "one", "--skill", "two"], [P], ["--all"], ["*"], ["-s", "*"], ["untracked"], ["loose"], ["nope"], ["one", "nope"], ["one", "-a", "claude-code"], ["one", "-a", "codex"], ["-a", "*", "one"], ["one", "--no-lockfile"], ["one", "-q"], ["nope", "-q"], ["gone"], ["rooted"], ["local-one"], ["outer"], ["a"]]) {
   test(`remove ${args.join(" ")}`, opts, async () => { await both(["remove", ...args, "-y"]); await both(["rm", ...args, "-g", "-y"]); });
 }
+for (const args of [["one", "-y"], ["one"], ["-y"], ["--all"], ["one", "nope", "-y"], ["nope", "-y"], ["one", "two", "-y", "-a", "claude-code"], ["untracked", "-y"], [P, "-y"], ["one", "-y", "-q"], ["--all", "one"], ["one", "-y", "-a", "nobody"]]) test(`remove ${args.join(" ")} --json`, opts, async () => { await both(["remove", ...args, "--json"]); await both(["remove", ...args, "--json", "-g"]); });
 for (const [args, says] of [[["--all", "one"], /Cannot combine --all/], [["one", "-a", "nobody", "-y"], /Invalid agents: nobody/], [["one", "--force"], /Unknown option: --force/]] as const) test(`r ${args.join(" ")}`, opts, () => both(["r", ...args], { fails: says }));
 test("remove with nobody to ask, where nothing is installed, and by an agent", opts, async () => {
   await both(["remove"]);

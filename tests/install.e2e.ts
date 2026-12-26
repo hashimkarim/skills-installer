@@ -58,6 +58,17 @@ for (const args of [["install"], ["i"], ["experimental_install"], ["install", "-
   run("", args);
   run("on a new machine", args, { change: gone });
 }
+for (const args of [["--copy"], ["--copy", "--dry-run"], ["--copy", "--force"], ["--copy", "-a", "claude-code"], ["--copy", "--frozen-lockfile"]]) {
+  run("", ["install", ...args]);
+  run("on a new machine", ["install", ...args], { change: gone });
+  run("with packages in the lock on a new machine", ["install", ...args], { at: () => synced, change: gone });
+}
+for (const mode of ["copy", "symlink", "auto"]) for (const change of [undefined, gone]) run(`with mode ${mode} in the settings${change ? " on a new machine" : ""}`, ["install"], { change: (h) => { change?.(h); write(h, { "proj/skills.config.yaml": `mode: ${mode}\n` }); } });
+run("with skills that moved", ["install", "--force"], { change: (h) => edit(h, (s) => { for (const e of Object.values<any>(s)) delete e.commit; s.one.skillPath = "old/one/SKILL.md"; s.three = { ...s.one, skillPath: "Skills/Three/SKILL.md" }; }) });
+run("with a name two skills go by", ["install", "--force"], { change: (h) => { write(h, { "proj/mine/other/SKILL.md": skillMd("own") }); edit(h, (s) => { s.own.skillPath = "gone/SKILL.md"; }); } });
+run("with no paths in the lock", ["install", "--force"], { change: (h) => edit(h, (s) => { for (const e of Object.values<any>(s)) delete e.skillPath; }) });
+run("for Eve's subagents", ["install", "-a", "eve"], { change: (h) => { gone(h); write(h, { "proj/agent/agent.ts": "", "proj/agent/subagents/a/agent.ts": "", "proj/package.json": '{"dependencies":{"eve":"1"}}' }); edit(h, (s) => { s.one.subagents = ["", "a"]; s.one.via = "npm:x"; }); } });
+run("with a lock that asks for odd things to be shown", ["install"], { change: (h) => { gone(h); edit(h, (s) => { s["a\u001b[31mb"] = { ...s.one, source: "made-up/\u001b[2Jlost" }; }); } });
 run("", ["install", "--bogus"], { fails: /Unknown option: --bogus/ });
 run("", ["install", "-a"], { fails: /-a/ });
 run("with no lock", ["install"], { at: () => nothing, leaves: false });
@@ -98,6 +109,9 @@ for (const args of [["sync", "-y"], ["experimental_sync", "-y"], ["sync", "-y", 
   run("where it was synced", args, { at: () => synced });
 }
 for (const [args, says] of [[["sync", "--gitignore", "maybe"], /--gitignore/], [["sync", "--bogus"], /Unknown option/], [["sync", "--include"], /--include/]] as const) run("", [...args], { at, fails: says });
+for (const [what, change] of [["its own", (h: string) => write(h, { "proj/node_modules/@org/one/package.json": "{" })], ["another's", (h: string) => write(h, { "proj/node_modules/none/package.json": "[]" })], ["one that is a folder", (h: string) => { rmSync(join(h, "proj/node_modules/none/package.json")); mkdirSync(join(h, "proj/node_modules/none/package.json")); }]] as const) for (const [at, was] of [[() => plain, ""], [() => synced, " where it was synced"]] as const) run(`where a package.json is broken: ${what}${was}`, ["sync", "-y"], { at, change });
+run("with a skill a broken package shipped", ["sync", "-y"], { at: () => synced, change: (h) => { write(h, { "proj/node_modules/in-dist/package.json": "{" }); rmSync(join(h, "proj/node_modules/in-dist/dist"), { recursive: true }); } });
+run("with a mode in the settings", ["sync", "-y"], { at: () => plain, change: (h) => write(h, { "proj/skills.config.yaml": "mode: copy\n" }) });
 run("with nothing to answer", ["sync"], { at, leaves: false });
 run("with no package.json", ["sync", "-y"], { at: () => nothing, leaves: false });
 run("with no package.json", ["sync", "-y", "--frozen-lockfile"], { at: () => nothing, leaves: false });

@@ -54,9 +54,7 @@ run("", add("./pack", "-s", "two"), { prepare });
 run("", add("./pack", "--full-depth"), { prepare });
 run("", add("./pack", "--copy", "--rename", "uno", "-s", "one"), { prepare });
 run("", ["add", "./pack", "-l"], { prepare });
-run("with links", add("./pack"), { prepare: (h) => { prepare(h); for (const d of ["", "proj/"]) { symlinkSync("../../../lone/SKILL.md", join(h, d, "pack/skills/one/out.md")); symlinkSync("run.sh", join(h, d, "pack/skills/one/in.sh")); symlinkSync("gone", join(h, d, "pack/skills/two/broken")); symlinkSync("../two", join(h, d, "pack/skills/two/loop")); } },
-  // It looks at the skills at once, so either may be warned of first.
-  tidy: (s) => s.includes("SKILLS_SYMLINK_CYCLE") ? s.trimEnd().split("\n│\n").sort().join("\n│\n") : s });
+run("with links", add("./pack"), { prepare: (h) => { prepare(h); for (const d of ["", "proj/"]) { symlinkSync("../../../lone/SKILL.md", join(h, d, "pack/skills/one/out.md")); symlinkSync("run.sh", join(h, d, "pack/skills/one/in.sh")); symlinkSync("gone", join(h, d, "pack/skills/two/broken")); symlinkSync("../two", join(h, d, "pack/skills/two/loop")); } }, });
 run("over the folder it is in", add("./.agents/skills/own"), { prepare: (h) => { for (const d of ["", "proj/"]) write(h, { [`${d}.agents/skills/own/SKILL.md`]: skillMd("own") }); } });
 test("add of an absolute path, then update and install", opts, async () => {
   const seed = home(AGENTS); prepare(seed);

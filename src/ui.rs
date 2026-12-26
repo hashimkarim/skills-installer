@@ -225,7 +225,7 @@ fn wiped(was: Option<&str>) -> String {
 /// `p.spinner()`: animated in a terminal; its last words stay.
 pub struct Spinner { stop: Option<Arc<AtomicBool>>, words: Arc<Mutex<String>>, hand: Option<std::thread::JoinHandle<()>>, silent: bool, /** What was last on screen. */ drew: Arc<Mutex<Option<String>>> }
 impl Spinner {
-    pub fn new() -> Self { Spinner { stop: None, words: Arc::default(), hand: None, silent: quiet() || ASIDE.with(Cell::get), drew: Arc::default() } }
+    pub fn new() -> Self { Spinner { stop: None, words: Arc::default(), hand: None, silent: quiet(), drew: Arc::default() } }
     pub fn silent() -> Self { let mut s = Spinner::new(); s.silent = true; s }
     pub fn start(&mut self, m: &str) {
         self.halt();
@@ -235,7 +235,8 @@ impl Spinner {
         if plain { let w = self.words.lock().map(|w| w.clone()).unwrap_or_default(); if !w.is_empty() { out(&format!("{w}\n")) } } else { out(&format!("{}\n", st::gray(bar()))) }
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
-        if !std::io::stdout().is_terminal() || KEPT.with(|k| k.borrow().is_some()) || plain { return }
+        let aside = ASIDE.with(Cell::get);
+        if !(if aside { std::io::stderr().is_terminal() } else { std::io::stdout().is_terminal() }) || KEPT.with(|k| k.borrow().is_some()) || plain { return }
         let (words, drew) = (self.words.clone(), self.drew.clone());
         self.hand = Some(std::thread::spawn(move || {
             let (ci, signs) = (CI.load(Ordering::Relaxed), if ASCII.load(Ordering::Relaxed) { ["•", "o", "O", "0"] } else { ["◒", "◐", "◓", "◑"] });
@@ -249,7 +250,7 @@ impl Spinner {
                 // A CI job's log isn't redrawn: a line for each thing said.
                 if ci && was.as_ref() == Some(&w) { continue }
                 let frame = format!("{}  {w}{}", st::magenta(signs[i % 4]), ".".repeat(if ci { 3 } else { (i / 8 % 5).min(3) }));
-                let mut o = std::io::stdout().lock();
+                let mut o: Box<dyn Write> = if aside { Box::new(std::io::stderr()) } else { Box::new(std::io::stdout()) };
                 let _ = write!(o, "\x1b[?25l{}{}", wiped(was.as_deref()), wrap(&frame, columns()));
                 let _ = o.flush();
                 *was = Some(w);

@@ -51,6 +51,14 @@ for (const args of [["update"], ["update", "-g"], ["update", "-p"], ["update", "
 ]) run("", args);
 for (const [args, says] of [[["update", "--force"], /Unknown option: --force/], [["update", "--source"], /--source requires a skill source/], [["check", "--source", "a", "--source", "b"], /--source/]] as const) run("", [...args], { fails: says, where: ["home"] });
 
+for (const args of [["update", "--json"], ["update", "--json", "-y"], ["update", "--json", "-y", "-g"], ["update", "--json", "-y", "-p"], ["update", "--json", "-y", "-g", "-p"], ["check", "--json"], ["check", "--json", "-g"], ["check", "--json", "-p"], ["check", "--json", "one", "nope"], ["update", "--json", "-y", "one"], ["update", "--json", "-y", "nope"], ["update", "--json", "-y", "--prune", "-p"], ["update", "--json", "-y", "--discover"], ["check", "--json", "--source", U], ["check", "--json", "--bogus"]]) {
+  run("", args);
+  run("where nothing changed", args, { at: () => calm });
+  run("at a generic git address", args, { at: () => generic });
+}
+run("with a changed copy", ["check", "--json"], { at: () => calm, change: (h) => { for (const d of ["", "proj/"]) write(h, { [`${d}.agents/skills/still/SKILL.md`]: "mine" }); } });
+run("with a broken lock", ["update", "--json", "-y"], { change: (h) => write(h, { [GLOBAL]: "{", [LOCAL]: "{" }) });
+run("where nothing is installed", ["update", "--json", "-y"], { at: () => home(AGENTS), leaves: false });
 run("where nothing is installed", ["update"], { at: () => home(AGENTS), leaves: false });
 run("where nothing is installed", ["update", "-g", "-p"], { at: () => home(AGENTS), leaves: false });
 run("where nothing is installed", ["check", "one"], { at: () => home(AGENTS), leaves: false });

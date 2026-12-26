@@ -61,7 +61,9 @@ impl Resolved {
     /// `getSkillSourcePath`: a skill's SKILL.md, from the top of its repo or download.
     pub fn source_path(&self, s: &Skill) -> Option<String> {
         if let Some((_, root)) = self.downloads.as_ref().and_then(|d| crate::record::download_root(d, s)) { return Some(crate::record::download_path(root, &s.path, &s.skill_md)) }
-        self.skill_path(s)
+        if let Some(p) = self.skill_path(s) { return Some(p) }
+        let rel = relative(self.root.as_ref()?, &s.path).replace('\\', "/");
+        if rel == ".." || rel.starts_with("../") { None } else if rel.is_empty() { Some(s.skill_md.clone()) } else { Some(format!("{rel}/{}", s.skill_md)) }
     }
     /// `getSkillRepoPaths`: a skill's SKILL.md, from the top of its repo.
     pub fn skill_path(&self, s: &Skill) -> Option<String> {
