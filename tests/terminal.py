@@ -62,7 +62,8 @@ job = json.loads(sys.argv[1])
 term = (Windows if os.name == "nt" else Unix)(job)
 ended = False
 def read(until, quiet, limit):
-    """What comes until `until` has been seen and nothing more has come for `quiet` seconds."""
+    """What comes until `until` has been seen and nothing more has come for `quiet` seconds.
+    A key that changes nothing is given two seconds: a busy machine can take one to show what a key did."""
     global ended
     raw, start = b"", time.time()
     last = start
@@ -72,17 +73,19 @@ def read(until, quiet, limit):
             if not got: ended = True
             raw += got
             last = time.time()
-        elif time.time() - last > quiet and until in re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.decode("utf-8", "replace")): break
+        elif time.time() - last > quiet and (raw or time.time() - start > 2) and until in re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.decode("utf-8", "replace")): break
+    else:
+        if not ended and until != "\0": sys.exit(f"{until!r} never came: {ascii(raw.decode('utf-8', 'replace')[-600:])}")
     return raw.decode("utf-8", "replace")
 
 out, typed = [], 0
 for see, keys in job["steps"]:
-    out.append(read(see, 0.25, 15))
+    out.append(read(see, 0.5 if os.name == "nt" else 0.25, 60))
     if ended: break
     typed += 1
     if isinstance(keys, list): term.resize(*keys)
     else: term.write(keys)
-out.append(read("\0", 1e9, 15))
+out.append(read("\0", 1e9, 60))
 code = None
 for _ in range(100):
     code = term.code()

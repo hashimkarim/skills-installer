@@ -20,6 +20,7 @@ type Ask = { agents?: string[]; project?: boolean; prepare?: (h: string) => void
 
 /** Wide enough for a path in the temporary folder, which is a long one on Windows. */
 const WIDE = WIN ? 160 : 100;
+const AT_ONCE = WIN ? 3 : 6;
 const PTY = join(import.meta.dirname, "terminal.py");
 async function type(argv: string[], h: string, steps: Step[], { project = true, env = {}, cols = WIDE, rows = 60, tidy = (t) => t }: Ask) {
   const job = { argv, cwd: project ? join(h, "proj") : h, env: { ...envOf(h, { DISABLE_TELEMETRY: "1", TERM: "xterm-256color", ...web.env, ...env }) }, cols, rows, steps: steps.map((s) => (typeof s === "string" ? ["", s] : s)) };
@@ -97,7 +98,7 @@ const AGENTS_Q = "Which agents", SCOPE = "Installation scope", MODE = "Installat
 
 const usual: Step[] = [[SCOPE, ENTER], [AGENTS_Q, ENTER], [MODE, ENTER], [GO, ENTER]];
 
-describe("add", { concurrency: 6 }, () => {
+describe("add", { concurrency: AT_ONCE }, () => {
   // There a spinner that was on screen leaves a line behind; one that was too quick doesn't.
   ask("in GitHub's CI", ["add", "o/lone"], usual, { prepare: settled, env: { CI: "true", GITHUB_ACTIONS: "true" }, tidy: (t) => t.replace(/^(‹[^›]*›)*\n/gm, "") });
   for (const [k, env] of [["with ACCESSIBLE", { ACCESSIBLE: "1" }], ["in tmux", { TERM: "tmux", TMUX: "x" }], ["in an unknown terminal", { TERM: "vt52" }], ["in a dumb terminal", { TERM: "dumb" }], ["with FORCE_COLOR=0", { FORCE_COLOR: "0" }]] as const) ask(k, ["add", "o/lone"], usual, { prepare: settled, env });
@@ -147,14 +148,14 @@ describe("add", { concurrency: 6 }, () => {
   ask("the terminal made smaller", ["add", "o/pack", "-p"], [["Select skills", [60, 30]], ["", DOWN], ["", SPACE], ["", ENTER], [AGENTS_Q, ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
 });
 
-describe("remove, update and sync", { concurrency: 6 }, () => {
+describe("remove, update and sync", { concurrency: AT_ONCE }, () => {
   const prepare = (h: string) => from(seeds.moved)(h);
-  ask("one of them", ["remove"], [["Select skills", SPACE], ["", ENTER], ["Are you sure", ENTER]], { prepare });
-  ask("all of them", ["remove", "-g"], [["Select skills", "a"], ["", ENTER], ["Are you sure", "y"]], { prepare });
-  ask("none", ["remove"], [["Select skills", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], ["Are you sure", "n"]], { prepare });
+  ask("one of them", ["remove"], [["Select skills", SPACE], ["", ENTER], ["Remove ", ENTER]], { prepare });
+  ask("all of them", ["remove", "-g"], [["Select skills", "a"], ["", ENTER], ["Remove ", "y"]], { prepare });
+  ask("none", ["remove"], [["Select skills", ENTER], ["", DOWN], ["", SPACE], ["", ENTER], ["Remove ", "n"]], { prepare });
   ask("escape", ["remove"], [["Select skills", ESC]], { prepare });
-  ask("escape at the end", ["remove", "m"], [["Are you sure", ESC]], { prepare });
-  ask("by name", ["remove", "m"], [["Are you sure", ENTER]], { prepare });
+  ask("escape at the end", ["remove", "m"], [["Remove ", ESC]], { prepare });
+  ask("by name", ["remove", "m"], [["Remove ", ENTER]], { prepare });
   ask("nothing there", ["remove"], []);
   for (const [k, keys] of [["project", [ENTER]], ["global", [DOWN, ENTER]], ["both", [DOWN, DOWN, ENTER]], ["escape", [ESC]], ["ctrl-c", [CTRL_C]]] as const) ask(k, ["update"], [...keys.map((x, i): Step => [i ? "" : "Update scope", x]), ...(k === "escape" || k === "ctrl-c" ? [] : k === "both" ? [["Would you like", "n"], ["deleted upstream", "y"]] as Step[] : [["Would you like", "y"]] as Step[])], { prepare });
   ask("no to what is gone", ["update", "-g"], [["Would you like", ENTER]], { prepare });
@@ -179,7 +180,7 @@ describe("remove, update and sync", { concurrency: 6 }, () => {
   ask("on a terminal", ["update", "-g", "-y", "--json"], [], { prepare });
 });
 
-describe("find and use", { concurrency: 6 }, () => {
+describe("find and use", { concurrency: AT_ONCE }, () => {
   ask("typed, picked and installed", ["find"], [["Search skills", "l"], ["", "o"], ["1.2K", DOWN], ["", UP], ["", ENTER], ...usual], { prepare: settled });
   ask("nothing found, then escape", ["find"], [["Search skills", "x"], ["", "y"], ["No skills", BACK], ["", ESC]], { prepare: settled });
   ask("nothing found, then enter", ["f"], [["Search skills", "xy"], ["No skills", ENTER]], { prepare: settled });
