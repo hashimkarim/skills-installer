@@ -89,8 +89,8 @@ for (const [args, how] of [
   [[`${P}/skills/one`, "-s", "two"], { fails: /No matching skills found for: two/ }],
   [["made_up/root"], {}], [["made_up/root", "-s", "inner"], {}], [["made_up/root/skills"], {}],
   [["made_up/none"], { fails: /No valid skills found/ }], [["made_up/links"], {}], 
-  // The tool finds nothing at a path that holds links: it turns git's sparse checkout off, which checks nothing out.
-  [["made_up/links/skills/a"], { says: process.platform === "linux" ? /SKILLS_BROKEN_SYMLINK[\s\S]*SKILLS_SYMLINK_OUTSIDE_SKILL/ : /SKILLS_BROKEN_SYMLINK/ }],
+  // The warnings come in no fixed order; only Linux is sure to have the file one of the links leaves for.
+  [["made_up/links/skills/a"], { says: process.platform === "linux" ? /^(?=[\s\S]*SKILLS_BROKEN_SYMLINK)[\s\S]*SKILLS_SYMLINK_OUTSIDE_SKILL/ : /SKILLS_BROKEN_SYMLINK/ }],
   [["made_up/attributes"], {}], [["made_up/outer"], {}], [["made_up/outer/skills/o"], {}],
   [[P, "made_up/root"], {}],
 ] as [string[], How][]) {
