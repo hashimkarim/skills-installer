@@ -12,6 +12,14 @@ goes to skills.sh, and this tool's own can be turned off
 ([docs/telemetry.md](docs/telemetry.md)).
 
 ```bash
+cargo install skills-installer
+```
+
+Or take a program for Linux, macOS or Windows from the
+[releases](https://github.com/hashimkarim/skills-installer/releases) and put
+it on your `PATH`.
+
+```bash
 skills add OWNER/REPO                      # asks which skills, and for which agents
 skills add OWNER/REPO@SKILL -g -y          # one skill, for you, asking nothing
 skills list
