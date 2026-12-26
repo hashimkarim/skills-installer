@@ -9,7 +9,7 @@ use crate::json::{Json, Obj};
 use crate::path::{dirname, relative};
 use crate::ui::{self, pc, sgr};
 use crate::yaml_doc::{Doc, Node};
-use crate::{agents, coded, glob, join, re, wellknown, yaml_doc, yaml_write};
+use crate::{agents, coded, glob, join, locks, re, wellknown, yaml_doc, yaml_write};
 
 struct Options { local: bool, global: bool, json: bool, force: bool }
 const SHOWN: fn() -> Vec<&'static str> = || KEYS.into_iter().filter(|k| *k != "audit").collect();
@@ -53,12 +53,16 @@ fn value_of(key: &str, given: &[String]) -> R<Json> {
     }
 }
 
-/// `atomicWriteFile`.
-fn save(path: &str, text: &str, layer: Layer) -> R<()> {
+/// `withConfigLock`: `f` run on the file a symlink leads to, with nobody else writing it.
+fn alone<T>(path: &str, layer: Layer, f: impl FnOnce(&str) -> R<T>) -> R<T> {
     let target = if exists(path) { real(path).unwrap_or_else(|| path.into()) } else { path.into() };
     if exists(path) && layer == Layer::Local && !config::stays_in(&relative(&config::folder_of(path), &target)) { return Err(config::unreadable(path, "local config symlink points outside the project directory")) }
-    let dir = dirname(&target);
-    mkdirs(&dir)?;
+    mkdirs(&dirname(&target))?;
+    locks::alone(&target, locks::Which::Config, || f(&target))
+}
+/// `atomicWriteTarget`.
+fn save(target: &str, text: &str) -> R<()> {
+    let dir = dirname(target);
     let mut tag = [0u8; 8];
     let _ = getrandom::fill(&mut tag);
     let tmp = join!(dir, format!(".skills-config-{}-{}.tmp", std::process::id(), tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
@@ -68,11 +72,11 @@ fn save(path: &str, text: &str, layer: Layer) -> R<()> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         o.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).map_err(|e| said(&e, "open", &tmp))?;
-        std::fs::rename(&tmp, &target).map_err(|e| { let x = said(&e, "rename", &tmp); Error::new(x.code, format!("{} -> '{target}'", x.msg)) })
+        std::fs::rename(&tmp, target).map_err(|e| { let x = said(&e, "rename", &tmp); Error::new(x.code, format!("{} -> '{target}'", x.msg)) })
     };
     put().inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
 }
-fn save_doc(path: &str, doc: &Doc, layer: Layer) -> R<()> { save(path, &yaml_write::document(doc)?, layer) }
+fn save_doc(target: &str, doc: &Doc) -> R<()> { save(target, &yaml_write::document(doc)?) }
 /// `loadDocumentForEdit`.
 fn open(path: &str) -> R<(Doc, Node)> {
     let mut doc = if exists(path) { config::open(path)? } else { yaml_doc::parse(&format!("# yaml-language-server: $schema={SCHEMA_URL}\n{{}}\n"))? };
@@ -87,30 +91,39 @@ fn set(path: &str, key: &str, given: &[String], layer: Layer) -> R<Json> {
     known(key)?;
     if layer == Layer::Local && global_only(key) { return Err(coded!(SKILLS_CONFIG_KEY_GLOBAL_ONLY, "\"{key}\" can only be set in global config").fix(format!("Run with --global (-g): skills config set -g {key} <value>"))) }
     let value = value_of(key, given)?;
-    let (mut doc, mut root) = open(path)?;
-    let parts: Vec<&str> = key.split('.').collect();
-    if let Some(on) = plain_audit(&root, &parts) { root.set("audit", Node::of(&Json::Obj(Obj::new().with("enabled", on))))? }
-    root.set_in(&parts, Node::of(&value))?;
-    doc.contents = Some(root);
-    save_doc(path, &doc, layer)?;
+    alone(path, layer, |target| {
+        let (mut doc, mut root) = open(target)?;
+        let parts: Vec<&str> = key.split('.').collect();
+        if let Some(on) = plain_audit(&root, &parts) { root.set("audit", Node::of(&Json::Obj(Obj::new().with("enabled", on))))? }
+        root.set_in(&parts, Node::of(&value))?;
+        doc.contents = Some(root);
+        save_doc(target, &doc)
+    })?;
     Ok(value)
 }
 fn unset(path: &str, key: &str, layer: Layer) -> R<bool> {
     known(key)?;
     if !exists(path) { return Ok(false) }
-    let (mut doc, mut root) = open(path)?;
-    let parts: Vec<&str> = key.split('.').collect();
-    if plain_audit(&root, &parts).is_some() { if parts[1] != "enabled" { return Ok(false) } root.delete("audit"); } else {
-        if !root.delete_in(&parts)? { return Ok(false) }
-        if parts.len() == 2 && root.get(parts[0]).is_some_and(|n| n.is_map() && n.len() == 0) { root.delete(parts[0]); }
-    }
-    doc.contents = Some(root);
-    save_doc(path, &doc, layer)?;
-    Ok(true)
+    alone(path, layer, |target| {
+        if !exists(target) { return Ok(false) }
+        let (mut doc, mut root) = open(target)?;
+        let parts: Vec<&str> = key.split('.').collect();
+        if plain_audit(&root, &parts).is_some() { if parts[1] != "enabled" { return Ok(false) } root.delete("audit"); } else {
+            if !root.delete_in(&parts)? { return Ok(false) }
+            if parts.len() == 2 && root.get(parts[0]).is_some_and(|n| n.is_map() && n.len() == 0) { root.delete(parts[0]); }
+        }
+        doc.contents = Some(root);
+        save_doc(target, &doc)?;
+        Ok(true)
+    })
 }
 fn start(path: &str, layer: Layer, force: bool) -> R<()> {
-    if exists(path) && !force { return Err(coded!(SKILLS_CONFIG_FILE_EXISTS, "Config file already exists: {path}").fix("Edit it with `skills config edit` or pass `--force` to overwrite.")) }
-    save(path, &if layer == Layer::Global { include_str!("text/config-global.yaml") } else { include_str!("text/config-local.yaml") }.replace("{SCHEMA}", SCHEMA_URL), layer)
+    let free = |p: &str| if exists(p) && !force { Err(coded!(SKILLS_CONFIG_FILE_EXISTS, "Config file already exists: {path}").fix("Edit it with `skills config edit` or pass `--force` to overwrite.")) } else { Ok(()) };
+    free(path)?;
+    alone(path, layer, |target| {
+        free(target)?;
+        save(target, &if layer == Layer::Global { include_str!("text/config-global.yaml") } else { include_str!("text/config-local.yaml") }.replace("{SCHEMA}", SCHEMA_URL))
+    })
 }
 
 /// `String(value)`.
@@ -148,11 +161,16 @@ fn list(cx: &Cx, o: &Options) -> R<()> {
         return Ok(());
     }
     let from: Vec<String> = ["file", "local", "global"].iter().filter_map(|k| Some(format!("{k}: {}", c.sources.str(k)?))).collect();
-    ui::line(&format!("{} {}", bold("Effective config"), dim(&if from.is_empty() { "(defaults)".into() } else { format!("({})", from.join(", ")) })));
-    for k in keys {
-        let origin = c.origin(k);
+    ui::line(&bold("Effective config"));
+    if from.is_empty() { ui::line(&format!("  {}", dim("(defaults)"))) }
+    for f in &from { ui::line(&format!("  {}", dim(f))) }
+    ui::line("");
+    let rows: Vec<(&str, &str, String, usize)> = keys.iter().map(|k| { let v = shown(&c.effective(k)); let n = strip_escapes(&v).encode_utf16().count(); (*k, c.origin(k), v, n) }).collect();
+    let values = rows.iter().map(|r| r.3).max().unwrap_or(0).min(32);
+    for (k, origin, value, len) in rows {
         let badge = match origin { "local" | "file" => format!("{}{origin}{}", sgr("36"), sgr("0")), "global" => pc::green(origin), "env" => format!("{}env{}", sgr("33"), sgr("0")), _ => dim("default") };
-        ui::line(&format!("  {k:wide$}  {}  {}{badge}{}", shown(&c.effective(k)), dim("["), dim("]")));
+        let (key, value) = (format!("{k:wide$}"), if origin == "default" { dim(&strip_escapes(&value)) } else { value });
+        ui::line(&format!("  {}  {value}{}{badge}", if origin == "default" { dim(&key) } else { bold(&key) }, " ".repeat((values + 2).saturating_sub(len).max(2))));
     }
     Ok(())
 }
@@ -244,7 +262,7 @@ pub fn run(cx: &Cx, args: &[String]) -> R<()> {
         "path" => path(cx, &o),
         "init" => {
             one_scope(&o)?;
-            let p = canonical(cx, layer);
+            let p = target(cx, layer);
             start(&p, layer, o.force)?;
             ui::line(&format!("{} {} config at {}{p}{}", pc::green("Created"), layer.name(), sgr("36"), sgr("0")));
             Ok(())

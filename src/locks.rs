@@ -1,4 +1,4 @@
-//! The skills CLI's two lock files and its hashes, as skills@1.11.0 writes
+//! The skills CLI's two lock files and its hashes, as skills@1.12.2 writes
 //! them: keys sorted at every level, two-space JSON with a final newline,
 //! written to a temporary file and renamed, one process at a time.
 
@@ -19,14 +19,14 @@ pub fn global_path(cx: &Cx) -> String { cx.env.some("XDG_STATE_HOME").map_or_els
 pub fn project_path(cwd: &str) -> String { join!(cwd, "skills-lock.json") }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Which { Global, Local }
+pub enum Which { Global, Local, Config }
 impl Which {
     fn invalid(self, path: &str, why: &str) -> Error {
         let m = format!("Invalid {path}: {why}. Fix or delete the file, then retry.");
         Error::new(if self == Which::Global { "SKILLS_INVALID_GLOBAL_LOCK" } else { "SKILLS_INVALID_LOCAL_LOCK" }, m)
     }
     fn busy(self, path: &str) -> Error {
-        let (code, what) = if self == Which::Global { ("SKILLS_GLOBAL_LOCK_BUSY", "the global skill lock") } else { ("SKILLS_LOCAL_LOCK_BUSY", "skills-lock.json") };
+        let (code, what) = match self { Which::Global => ("SKILLS_GLOBAL_LOCK_BUSY", "the global skill lock"), Which::Local => ("SKILLS_LOCAL_LOCK_BUSY", "skills-lock.json"), Which::Config => ("SKILLS_CONFIG_LOCK_BUSY", "the config file") };
         Error::new(code, format!("Timed out waiting for {path}: another skills process is updating {what}. If none is running, delete the file, then retry."))
     }
 }
@@ -37,34 +37,70 @@ fn random(bytes: usize) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Removes the mutex when the work is done, whichever way it ends.
-struct Held(String);
-impl Drop for Held { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
-/// `withFileLock`: `<path>.lock` held while `f` runs. One left behind for five seconds is taken over.
-fn alone<T>(path: &str, which: Which, f: impl FnOnce() -> R<T>) -> R<T> {
-    let mutex = format!("{}.lock", resolve(&[path]));
-    let start = Instant::now();
+const STALE: Duration = Duration::from_secs(5);
+/// A mutex that is there already, rather than one that can't be made.
+fn taken(e: &std::io::Error) -> bool { e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) }
+fn make(path: &str) -> std::io::Result<fs::File> { fs::OpenOptions::new().write(true).create_new(true).open(path) }
+fn old(m: &fs::Metadata) -> bool { m.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|d| d > STALE) }
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool { use std::os::unix::fs::MetadataExt; a.ino() == b.ino() && a.modified().ok() == b.modified().ok() }
+#[cfg(not(unix))]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool { a.modified().ok() == b.modified().ok() && a.created().ok() == b.created().ok() }
+
+#[derive(PartialEq)]
+enum Guard { Acquired, Busy, Unavailable }
+/// `withRecoverLock`: `<mutex>.recover` held while `f` removes the mutex, so nobody removes one that was just made.
+fn guarded(recover: &str, wait: bool, f: impl FnOnce()) -> Guard {
+    let end = Instant::now() + Duration::from_secs(2);
     loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(&mutex) {
-            Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied) => {}
-            Err(e) => return Err(crate::fs::said(&e, "open", &mutex)),
-        }
-        let made = |p: &str| fs::metadata(p).and_then(|m| m.modified()).ok();
-        if let Some(t) = made(&mutex) && SystemTime::now().duration_since(t).is_ok_and(|d| d > Duration::from_secs(5)) {
-            let claimed = format!("{mutex}.{}.{}.stale", std::process::id(), random(6));
-            if fs::rename(&mutex, &claimed).is_ok() {
-                // Someone else's fresh one, moved by mistake, is put back.
-                if made(&claimed).is_some_and(|m| m != t) { let _ = fs::hard_link(&claimed, &mutex); }
-                let _ = fs::remove_file(&claimed);
+        match make(recover) { Ok(_) => break, Err(e) if !taken(&e) => return Guard::Unavailable, Err(_) => {} }
+        let there = fs::symlink_metadata(recover).ok();
+        if there.as_ref().is_some_and(|m| !m.is_file()) { return Guard::Unavailable }
+        if Instant::now() >= end { return Guard::Busy }
+        if there.as_ref().is_some_and(old) && fs::remove_file(recover).is_ok() { continue }
+        if !wait { return Guard::Busy }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    f();
+    let _ = fs::remove_file(recover);
+    Guard::Acquired
+}
+
+/// Removes the mutex when the work is done, whichever way it ends, if it is still ours.
+struct Held { mutex: String, recover: String, token: String }
+impl Drop for Held {
+    fn drop(&mut self) {
+        let release = || if fs::read_to_string(&self.mutex).is_ok_and(|t| t == self.token) { let _ = fs::remove_file(&self.mutex); };
+        if guarded(&self.recover, true, release) == Guard::Unavailable { release() }
+    }
+}
+/// `withFileLock`: `<path>.lock` held while `f` runs. One left behind for five seconds is taken over.
+pub fn alone<T>(path: &str, which: Which, f: impl FnOnce() -> R<T>) -> R<T> {
+    let mutex = format!("{}.lock", resolve(&[path]));
+    let held = Held { recover: format!("{mutex}.recover"), token: format!("{}:{}", std::process::id(), random(6)), mutex };
+    let end = Instant::now() + Duration::from_secs(10);
+    let failed = |e: &std::io::Error, held: Held| { let e = crate::fs::said(e, "open", &held.mutex); std::mem::forget(held); e };
+    loop {
+        match make(&held.mutex) {
+            Ok(mut file) => {
+                if let Err(e) = std::io::Write::write_all(&mut file, held.token.as_bytes()) { let _ = fs::remove_file(&held.mutex); return Err(failed(&e, held)) }
+                break;
             }
-            continue;
+            Err(e) if taken(&e) => {}
+            Err(e) => return Err(failed(&e, held)),
         }
-        if start.elapsed() > Duration::from_secs(10) { return Err(which.busy(&mutex)) }
+        let there = fs::symlink_metadata(&held.mutex).ok();
+        if there.as_ref().is_some_and(|m| !m.is_file()) || Instant::now() >= end { let e = which.busy(&held.mutex); std::mem::forget(held); return Err(e) }
+        if let Some(stale) = there.filter(old) {
+            let mut removed = false;
+            guarded(&held.recover, false, || if fs::symlink_metadata(&held.mutex).is_ok_and(|now| now.is_file() && old(&now) && same_file(&now, &stale)) { removed = fs::remove_file(&held.mutex).is_ok() });
+            if removed { continue }
+        }
         std::thread::sleep(Duration::from_millis(15));
     }
-    let _held = Held(mutex);
-    f()
+    let r = f();
+    drop(held);
+    r
 }
 
 pub fn sorted(v: &Json) -> Json {
@@ -81,13 +117,14 @@ pub fn sorted(v: &Json) -> Json {
 /// `writeLockFile`: sorted, and atomic.
 fn write(path: &str, lock: &Json) -> R<()> { crate::fs::write_atomic(path, &format!("{}\n", sorted(lock).pretty()), None) }
 
-/// `readLockFile`: missing gives `empty`; anything without a numeric version and a skills object is refused.
+/// `readLockFile`: missing gives `empty`; anything without a numeric version and a map of skills is refused.
 fn read(path: &str, empty: Obj, which: Which) -> R<Json> {
     let text = match read_text(path) { Ok(t) => t, Err(e) if e.is("ENOENT") => return Ok(empty.into()), Err(e) => return Err(e) };
     let j = crate::json::read(&text).map_err(|e| which.invalid(path, &e))?;
-    let shaped = j.get("version").is_some_and(|v| v.as_num().is_some()) && j.get("skills").is_some_and(|s| matches!(s, Json::Obj(_) | Json::Arr(_)));
-    if !shaped { return Err(which.invalid(path, "expected an object with \"version\" and \"skills\"")) }
-    Ok(if matches!(j.get("skills"), Some(Json::Arr(_))) { Json::Obj(j.as_obj().cloned().unwrap_or_default().with("skills", Obj::new())) } else { j })
+    let all = j.get("skills").and_then(Json::as_obj).filter(|_| j.get("version").is_some_and(|v| v.as_num().is_some()));
+    let Some(all) = all else { return Err(which.invalid(path, "expected an object with \"version\" and \"skills\"")) };
+    if let Some((name, _)) = all.iter().find(|(_, e)| e.as_obj().is_none()) { return Err(which.invalid(path, &format!("skill entry \"{}\" is not an object", crate::discover::sanitize_metadata(name)))) }
+    Ok(j)
 }
 /// A lock's entries.
 pub fn skills(lock: &Json) -> &Obj { static NONE: std::sync::LazyLock<Obj> = std::sync::LazyLock::new(Obj::new); lock.get("skills").and_then(Json::as_obj).unwrap_or(&NONE) }
@@ -136,6 +173,9 @@ fn prefer(cx: &Cx, change: impl FnOnce(&mut Obj)) -> R<()> {
 /// `getLastSelectedAgents`.
 pub fn last_agents(cx: &Cx) -> R<Option<Vec<String>>> { Ok(read_global(cx)?.get("lastSelectedAgents").and_then(Json::as_arr).map(|l| l.iter().filter_map(Json::as_str).map(String::from).collect())) }
 pub fn save_agents(cx: &Cx, agents: &[String]) -> R<()> { prefer(cx, |o| o.set("lastSelectedAgents", agents)) }
+/// `getLastSelectedScope`: whether it was the global one.
+pub fn last_scope(cx: &Cx) -> R<Option<bool>> { Ok(match read_global(cx)?.get("lastSelectedScope").and_then(Json::as_str) { Some("global") => Some(true), Some("project") => Some(false), _ => None }) }
+pub fn save_scope(cx: &Cx, global: bool) -> R<()> { prefer(cx, |o| o.set("lastSelectedScope", if global { "global" } else { "project" })) }
 pub fn dismissed(cx: &Cx, prompt: &str) -> R<bool> { Ok(read_global(cx)?.get("dismissed").and_then(|d| d.get(prompt)) == Some(&Json::Bool(true))) }
 pub fn dismiss(cx: &Cx, prompt: &str) -> R<()> { prefer(cx, |o| { let d = o.get("dismissed").and_then(Json::as_obj).cloned().unwrap_or_default().with(prompt, true); o.set("dismissed", d) }) }
 
@@ -163,10 +203,13 @@ pub fn read_local(cwd: &str) -> R<Json> {
 /// The same, version 1 written back as version 2 (`persistMigration`).
 pub fn read_local_and_migrate(cwd: &str) -> R<Json> {
     let path = project_path(cwd);
-    let old = raw_local(&path).is_ok_and(|l| version(&l) == 1.0);
-    let lock = read_local(cwd)?;
-    if old { write_local(&lock, cwd, &path)? }
-    Ok(lock)
+    if version(&raw_local(&path)?) != 1.0 { return read_local(cwd) }
+    alone(&path, Which::Local, || {
+        let old = version(&raw_local(&path)?) == 1.0;
+        let lock = read_local(cwd)?;
+        if old { write_local(&lock, cwd, &path)? }
+        Ok(lock)
+    })
 }
 /// `hasSkillMdEntry`.
 fn has_skill_md(dir: &str) -> bool { fs::metadata(join!(dir, "SKILL.md")).is_ok() || crate::discover::entries(dir).unwrap_or_default().iter().find(|e| e.name.to_lowercase() == "skill.md").is_some_and(|e| fs::metadata(join!(dir, e.name)).is_ok()) }
@@ -204,15 +247,27 @@ fn portable(source: &str, dir: &str) -> String {
     let rel = rel.replace(SEP, "/");
     if rel.is_empty() { ".".into() } else if rel == ".." || rel.starts_with("../") { rel } else { format!("./{rel}") }
 }
+/// `normalizeLockEntry`.
+fn as_written(e: &Json, cwd: &str) -> Json { match e.as_obj() { Some(o) if o.str("sourceType") == Some("local") => o.clone().with("source", portable(o.str("source").unwrap_or(""), cwd)).into(), _ => e.clone() } }
 fn write_local(lock: &Json, cwd: &str, path: &str) -> R<()> {
-    let all: Obj = skills(lock).iter().map(|(k, e)| (k.clone(), match e.as_obj() { Some(o) if o.str("sourceType") == Some("local") => o.clone().with("source", portable(o.str("source").unwrap_or(""), cwd)).into(), _ => e.clone() })).collect();
+    let all: Obj = skills(lock).iter().map(|(k, e)| (k.clone(), as_written(e, cwd))).collect();
     write(path, &Json::Obj(obj! { "version" => 2, "skills" => all }))
 }
-/// `addSkillsToLocalLock`: entries replace same-name ones.
-pub fn add_local(cwd: &str, entries: Vec<(String, Obj)>) -> R<()> {
-    if entries.is_empty() { return Ok(()) }
+/// `addSkillsToLocalLock`: entries replace same-name ones. Whether that changed the file: it isn't written otherwise.
+pub fn add_local(cwd: &str, entries: Vec<(String, Obj)>) -> R<bool> {
+    if entries.is_empty() { return Ok(false) }
     let path = project_path(cwd);
-    alone(&path, Which::Local, || { let mut lock = read_local(cwd)?; let all = skills_mut(&mut lock); for (n, e) in entries { all.set(n, e) } write_local(&lock, cwd, &path) })
+    let entries: Obj = entries.into_iter().map(|(n, e)| (n, e.into())).collect();
+    alone(&path, Which::Local, || {
+        let mut lock = read_local(cwd)?;
+        let all = skills_mut(&mut lock);
+        let same = |a: &Json, b: &Json| sorted(&as_written(a, cwd)) == sorted(&as_written(b, cwd));
+        let new: Vec<_> = entries.iter().filter(|(n, e)| !all.get(n).is_some_and(|old| same(old, e))).collect();
+        if new.is_empty() { return Ok(false) }
+        for (n, e) in new { all.set(n.clone(), e.clone()) }
+        write_local(&lock, cwd, &path)?;
+        Ok(true)
+    })
 }
 /// `removeSkillFromLocalLock`.
 pub fn remove_local(cwd: &str, name: &str) -> R<bool> {

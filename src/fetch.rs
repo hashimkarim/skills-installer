@@ -43,6 +43,25 @@ fn api_base(host: &str) -> String { if host == "github.com" { API.into() } else 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum No { Refused, Unanswered }
 
+/// The same for one blob: the hourly limit is spent, credentials might help, or neither.
+#[derive(Clone, Copy, PartialEq)]
+enum Denied { Limited, Auth, Nothing }
+/// `encodeGitHubPath`.
+fn each_part(p: &str) -> String { p.split('/').map(encode).collect::<Vec<_>>().join("/") }
+/// `parseBlobContent`.
+fn blob_text(j: &Json) -> Option<String> {
+    let text = j.get("content")?.as_str()?;
+    if j.get("encoding").and_then(Json::as_str) != Some("base64") { return Some(text.into()) }
+    let (mut out, mut held, mut bits) = (Vec::new(), 0u32, 0);
+    for b in text.bytes() {
+        let v = match b { b'A'..=b'Z' => b - b'A', b'a'..=b'z' => b - b'a' + 26, b'0'..=b'9' => b - b'0' + 52, b'+' | b'-' => 62, b'/' | b'_' => 63, b'=' => break, _ => continue };
+        held = held << 6 | u32::from(v);
+        bits += 6;
+        if bits >= 8 { bits -= 8; out.push((held >> bits) as u8); held &= (1 << bits) - 1 }
+    }
+    Some(crate::fs::text_of(out))
+}
+
 /// One of those origins, refused unless it is plain http on a loopback address.
 fn loopback_base(name: &str, base: &str) -> R<String> {
     if let Ok(u) = Url::parse(base) {
@@ -94,17 +113,59 @@ impl Fetcher {
                 if let Some(v) = self.ask(&format!("{}{end}", api_base(host)), Some(token), TIMEOUT, LIMIT).ok().filter(Response::ok).and_then(|r| read(&r.text(), i)) { return Some(v) }
             }
         }
-        // `gh` talks to the real GitHub, so a test's loopback base never reaches it.
+        ends.iter().enumerate().find_map(|(i, end)| read(&self.gh(host, end)?, i))
+    }
+    /// `gh api`, which talks to the real GitHub, so a test's loopback base never reaches it.
+    fn gh(&self, host: &str, end: &str) -> Option<String> {
         if self.base.is_some() || self.net.is_some() || self.gh_missing.load(Relaxed) { return None }
-        let env = self.env.clone().with("GH_PROMPT_DISABLED", "1");
-        for (i, end) in ends.iter().enumerate() {
-            match crate::run::run("gh", &["api", end, "--method", "GET", "--hostname", host], &env, TIMEOUT) {
-                Ok(r) if r.code == 0 => if let Some(v) = read(&r.stdout, i) { return Some(v) },
-                Err(crate::run::NoRun::Missing) => { self.gh_missing.store(true, Relaxed); return None }
-                _ => {}
-            }
+        match crate::run::run("gh", &["api", end, "--method", "GET", "--hostname", host], &self.env.clone().with("GH_PROMPT_DISABLED", "1"), TIMEOUT) {
+            Ok(r) if r.code == 0 => Some(r.stdout),
+            Err(crate::run::NoRun::Missing) => { self.gh_missing.store(true, Relaxed); None }
+            _ => None,
         }
-        None
+    }
+    /// The text of these blobs, by the API (`probeBlobApi` and what follows it): the first tells which credentials, if any,
+    /// the rest are asked with. None from where GitHub starts to refuse.
+    pub fn blobs(&self, host: &str, repo: &str, shas: &[&str], most: usize) -> Vec<Option<String>> {
+        let mut out = vec![None; shas.len()];
+        let Some((first, rest)) = shas.split_first().filter(|_| pat::api_repo(repo)) else { return out };
+        let end = |sha: &str| format!("repos/{repo}/git/blobs/{sha}");
+        let read = |t: &str| crate::json::parse(t).as_ref().and_then(blob_text);
+        let ask = |sha: &str, token: Option<&str>| -> Result<String, Denied> {
+            let r = self.ask(&format!("{}{}", api_base(host), end(sha)), token, TIMEOUT, LIMIT).map_err(|_| Denied::Nothing)?;
+            if r.ok() { return read(&r.text()).ok_or(Denied::Nothing) }
+            Err(if r.status == 403 && r.header("x-ratelimit-remaining") == Some("0") { Denied::Limited } else if matches!(r.status, 401 | 404) { Denied::Auth } else { Denied::Nothing })
+        };
+        let gh = |sha: &str| self.gh(host, &end(sha)).and_then(|t| read(&t));
+        let token = self.env.some("GITHUB_TOKEN").or_else(|| self.env.some("GH_TOKEN"));
+        let anonymous = if self.rate_limited() { Err(Denied::Limited) } else { ask(first, None) };
+        let with = match anonymous {
+            Ok(t) => { out[0] = Some(t); None }
+            Err(Denied::Nothing) => return out,
+            Err(why) => {
+                if why == Denied::Limited { self.rate_limited.store(true, Relaxed) }
+                match token.map(|t| ask(first, Some(t))) {
+                    Some(Ok(t)) => { out[0] = Some(t); token }
+                    Some(Err(Denied::Limited)) => return out,
+                    _ => {
+                        out[0] = gh(first);
+                        if out[0].is_none() { return out }
+                        for (i, sha) in rest.iter().enumerate() { let Some(t) = gh(sha) else { break }; out[i + 1] = Some(t) }
+                        return out;
+                    }
+                }
+            }
+        };
+        let stopped = AtomicBool::new(false);
+        let l = crate::ui::each_of(most, rest, |sha| {
+            if stopped.load(Relaxed) { return None }
+            let why = match ask(sha, with) { Ok(t) => return Some(t), Err(why) => why };
+            if why == Denied::Limited && with.is_none() { self.rate_limited.store(true, Relaxed) }
+            if why != Denied::Nothing { stopped.store(true, Relaxed) }
+            None
+        });
+        for (i, t) in l.into_iter().enumerate() { out[i + 1] = t }
+        out
     }
     fn ask(&self, url: &str, token: Option<&str>, limit: Duration, max: u64) -> Result<Response, http::Failed> {
         let route = |u: &Url| self.route(u);
@@ -132,12 +193,14 @@ impl Fetcher {
         let r = match self.ask(&format!("{}{}", api_base(host), tree_end(repo, at)), None, limit, LIMIT) { Ok(r) => r, Err(http::Failed::TimedOut) => return Err(()), Err(_) => return Ok((None, false)) };
         if matches!(r.status, 403 | 429) { return Err(()) }
         let low = r.header("x-ratelimit-remaining").and_then(|n| n.parse::<f64>().ok()).is_some_and(|n| n < 10.0);
-        Ok((Some(&r).filter(|r| r.ok()).and_then(|r| crate::json::parse(&r.text())).filter(|j| j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()), low))
+        let tree = Some(&r).filter(|r| r.ok()).and_then(|r| crate::json::parse(&r.text()));
+        if tree.as_ref().is_some_and(|j| j.get("truncated") == Some(&Json::Bool(true))) { return Err(()) }
+        Ok((tree.filter(|j| j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()), low))
     }
     /// `fetchRawContent`: a file of a public repo.
     pub fn raw(&self, repo: &str, git_ref: &str, path: &str) -> Option<String> {
         if !pat::api_repo(repo) { return None }
-        self.ask(&format!("{RAW}{repo}/{git_ref}/{path}"), None, TIMEOUT, LIMIT).ok().filter(Response::ok).map(|r| r.text())
+        self.ask(&format!("{RAW}{repo}/{}/{}", each_part(git_ref), each_part(path)), None, TIMEOUT, LIMIT).ok().filter(Response::ok).map(|r| r.text())
     }
     /// JSON from any address, with no credentials.
     pub fn json(&self, url: &str) -> Option<Json> { self.ask(url, None, TIMEOUT, LIMIT).ok().filter(Response::ok).and_then(|r| crate::json::parse(&r.text())) }
@@ -157,6 +220,14 @@ mod tests {
         assert_eq!(tree_end("o/r", "../../x?y"), "repos/o/r/git/trees/..%2F..%2Fx%3Fy?recursive=1");
         assert_eq!(commits_end("o/r", Some("feature/x")), "repos/o/r/commits?per_page=1&sha=feature%2Fx");
         assert_eq!(api_base("git.example.com"), "https://git.example.com/api/v3/");
+    }
+    #[test]
+    fn a_blob_is_read_as_github_writes_it() {
+        let read = |t: &str| blob_text(&crate::json::parse(t).unwrap());
+        assert_eq!(read(r#"{"content":"aMOp\nbGxv\n","encoding":"base64"}"#).as_deref(), Some("h\u{e9}llo"));
+        assert_eq!(read(r#"{"content":"YQ==\n","encoding":"base64"}"#).as_deref(), Some("a"));
+        assert_eq!(read(r#"{"content":"a b","encoding":"utf-8"}"#).as_deref(), Some("a b"));
+        assert_eq!(read(r#"{"message":"no"}"#), None);
     }
     #[test]
     fn the_base_is_loopback_only() {

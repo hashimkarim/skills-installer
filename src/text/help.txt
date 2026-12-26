@@ -2,22 +2,30 @@
 {BOLD}Usage:{RESET} skills <command> [options]
 
 {BOLD}Manage Skills:{RESET}
-  add <package>        Add a skill package (alias: a)
-                       e.g. vercel-labs/agent-skills
-                            notion
-                            https://notion.so/<skill-page>
-                            https://github.com/vercel-labs/agent-skills
-  use <package>@<skill>
-                       Generate a prompt for using one skill without installing it
-  remove [skills]      Remove installed skills
-  list, ls             List installed skills
-  find [query]         Search for skills interactively
+  add <package>           Add a skill package (alias: a)
+                          e.g. vercel-labs/agent-skills
+                               notion
+                               https://notion.so/<skill-page>
+                               https://github.com/vercel-labs/agent-skills
+  use <package>@<skill>   Generate a prompt for using one skill without installing it
+  remove [skills]         Remove installed skills
+  list, ls                List installed skills
+  find [query]            Search for skills interactively
 
 {BOLD}Find Options:{RESET}
-  --owner <owner>        Search only repositories from a GitHub owner
+  --owner <owner>         Search only repositories from a GitHub owner
 
 {BOLD}Updates:{RESET}
-  update [skills...]   Update skills to latest versions (alias: upgrade)
+  check [skills...]       Check for updates and local changes without installing
+  update [skills...]      Update skills to latest versions (alias: upgrade)
+  migrate                 Copy legacy agent skills into .agents/skills
+
+{BOLD}Migrate Options:{RESET}
+  -g, --global           Migrate global skills into ~/.agents/skills
+  --dry-run              Show planned copies and symlink cleanups without changing files
+  -y, --yes              Skip confirmation prompts
+  --all                  Include untracked legacy skills alongside locked skills
+  --json                 Output results as JSON (machine-readable, no ANSI codes)
 
 {BOLD}Update Options:{RESET}
   -g, --global           Update global skills only
@@ -27,16 +35,18 @@
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
+  --json                 Output check or update results as JSON (update requires -y)
 
 {BOLD}Project:{RESET}
-  install              Restore skills from skills-lock.json (alias: i)
-                       With a package, works like add
-  init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
-  sync                 Sync skills from node_modules into agent directories
-  config [subcommand]  View, edit, and validate local/global YAML configuration
+  install                 Restore skills from skills-lock.json (alias: i)
+                          With a package, works like add
+  init [name]             Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
+  sync                    Sync skills from node_modules into agent directories
+  config [subcommand]     View, edit, and validate local/global YAML configuration
 
 {BOLD}Install Options:{RESET}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
+  --copy                 Copy skills into agent directories instead of linking them
   --dry-run              Show what would be restored without installing anything
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
   --no-frozen-lockfile   Allow skills-lock.json to change in CI
@@ -80,6 +90,7 @@
   -s, --skill <skills>   Specify skills to remove (use '*' for all skills)
   -y, --yes              Skip confirmation prompts
   -q, --quiet            Suppress informational output
+  --json                 Output results as JSON (requires skill names or --all, and -y)
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
   
 {BOLD}Sync Options:{RESET}
@@ -103,8 +114,8 @@
   --json                 Output as JSON (machine-readable, no ANSI codes)
 
 {BOLD}Options:{RESET}
-  --help, -h        Show this help message
-  --version, -v     Show version number
+  --help, -h              Show this help message
+  --version, -v           Show version number
 
 {BOLD}Examples:{RESET}
   {DIM}${RESET} skills add vercel-labs/agent-skills
@@ -127,6 +138,8 @@
   {DIM}${RESET} skills update
   {DIM}${RESET} skills update my-skill                         {DIM}# update a single skill{RESET}
   {DIM}${RESET} skills update -g                               {DIM}# update global skills only{RESET}
+  {DIM}${RESET} skills migrate --dry-run                       {DIM}# preview legacy skill migration{RESET}
+  {DIM}${RESET} skills migrate -g -y                           {DIM}# migrate global legacy skills{RESET}
   {DIM}${RESET} skills install                                 {DIM}# restore from skills-lock.json{RESET}
   {DIM}${RESET} skills init my-skill
   {DIM}${RESET} skills sync                                    {DIM}# sync from node_modules{RESET}

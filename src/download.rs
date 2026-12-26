@@ -17,7 +17,7 @@ pub const USUAL: Max = Max { download: 0xa0_0000, bytes: 26_214_400, files: 1000
 /// What was at the link. Links in it may not leave the folder they are in.
 pub struct Got { pub scratch: Scratch, pub root: String, pub is_md: bool }
 
-fn limit(cx: &Cx, name: &str, usual: u64) -> u64 { cx.env.get(name).and_then(crate::js::parse_int).filter(|n| *n > 0).map_or(usual, |n| n as u64) }
+fn limit(cx: &Cx, name: &str, usual: u64) -> u64 { cx.env.get(name).and_then(crate::js::limit).unwrap_or(usual) }
 
 pub fn get(cx: &Cx, url: &str, max: &Max) -> R<Got> {
     let most = limit(cx, "SKILLS_DOWNLOAD_MAX_BYTES", max.download);

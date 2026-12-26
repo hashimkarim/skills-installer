@@ -9,8 +9,10 @@ const WIDTH: usize = 80;
 const MIN_CONTENT: usize = 20;
 
 /// `flow`: inside `{}` or `[]`. `bare`: every value here is left out. `force`: indent a block at the top.
+/// `flat`: all on one line (`blockQuote: false, lineWidth: 0`).
 #[derive(Clone, Default)]
-struct Ctx { indent: String, key: bool, at_start: Option<usize>, flow: bool, bare: bool, force: bool }
+struct Ctx { indent: String, key: bool, at_start: Option<usize>, flow: bool, bare: bool, force: bool, flat: bool }
+impl Ctx { fn fold(&self, s: &str, indent: &str, mode: Fold) -> String { if self.flat { s.into() } else { fold(s, indent, mode, self.at_start).0 } } }
 /// Text, whether its comment is in it, and whether it ends in line breaks that are kept.
 #[derive(Default)]
 struct Out { text: String, commented: bool, kept: bool }
@@ -18,6 +20,8 @@ impl From<String> for Out { fn from(text: String) -> Self { Out { text, ..Out::d
 
 /// `stringify(value)`.
 pub fn stringify(v: &Json) -> String { Writer::default().node(&Node::of(v), &mut Ctx::default()).text + "\n" }
+/// A string on one line.
+pub fn one_line(s: &str) -> String { Writer::default().node(&Node::of(&s.into()), &mut Ctx { flat: true, ..Ctx::default() }).text }
 /// A map or list that is a key, as the text JavaScript makes of it.
 pub fn key(n: &Node) -> String {
     let bare = Node { anchor: None, tag: None, ..n.clone() };
@@ -255,7 +259,7 @@ fn scalar(s: &str, style: Style, comment: &str, ctx: &Ctx) -> Out {
     }
     let text = spread(s, &ctx.indent);
     if s.is_empty() || re!(r"^(?:~|[Nn]ull|NULL|[Tt]rue|TRUE|[Ff]alse|FALSE|0o[0-7]+|[-+]?[0-9]+|0x[0-9a-fA-F]+|[-+]?\.(?:inf|Inf|INF)|\.nan|\.NaN|\.NAN|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)[eE][-+]?[0-9]+|[-+]?(?:\.[0-9]+|[0-9]+\.[0-9]*))$").is_match(&text) { return quoted(s, ctx).into() }
-    if ctx.key { text } else { fold(&text, &ctx.indent, Fold::Flow, ctx.at_start).0 }.into()
+    if ctx.key { text } else { ctx.fold(&text, &ctx.indent, Fold::Flow) }.into()
 }
 /// Each run of line breaks with one more, and the indent.
 fn spread(s: &str, indent: &str) -> String { re!(r"\n+").replace_all(s, |c: &regex::Captures| format!("{}\n{indent}", &c[0])).into_owned() }
@@ -267,7 +271,7 @@ fn single(s: &str, ctx: &Ctx) -> String {
     let indent = quoted_indent(s, ctx);
     let inner = spread(&s.replace('\'', "''"), indent);
     let r = format!("'{inner}'");
-    if ctx.key { r } else { fold(&r, indent, Fold::Flow, ctx.at_start).0 }
+    if ctx.key { r } else { ctx.fold(&r, indent, Fold::Flow) }
 }
 fn double(s: &str, ctx: &Ctx) -> String {
     let json: Vec<char> = Json::from(s).stringify("").chars().collect();
@@ -296,14 +300,14 @@ fn double(s: &str, ctx: &Ctx) -> String {
             c => { out.push('\\'); out.push(c); i += 2 }
         }
     }
-    if ctx.key { out } else { fold(&out, indent, Fold::Quoted, ctx.at_start).0 }
+    if ctx.key { out } else { ctx.fold(&out, indent, Fold::Quoted) }
 }
 
 fn over_limit(s: &str, indent: usize) -> bool { let limit = WIDTH - indent.min(WIDTH); len(s) > limit && s.split('\n').any(|l| len(l) > limit) }
 
 /// `blockString`.
 fn block(s: &str, ctx: &Ctx, style: Style, comment: &str) -> Out {
-    if re!(r"\n[\t ]+$").is_match(s) { return quoted(s, ctx).into() }
+    if ctx.flat || re!(r"\n[\t ]+$").is_match(s) { return quoted(s, ctx).into() }
     let indent = if ctx.indent.is_empty() && (ctx.force || marks_document(s)) { "  " } else { &ctx.indent };
     let literal = style != Style::Folded && (style == Style::Literal || !over_limit(s, indent.len()));
     if s.is_empty() { return if literal { "|\n" } else { ">\n" }.to_string().into() }

@@ -14,7 +14,7 @@ const START: &str = "# skills:start";
 const END: &str = "# skills:end";
 
 #[derive(PartialEq, Clone, Copy)]
-pub enum Status { Created, Updated, Unchanged, Skipped, Malformed }
+pub enum Status { Created, Updated, Unchanged, Skipped, Malformed, Unsafe }
 pub struct Outcome { pub status: Status, pub added: Vec<String>, pub removed: Vec<String> }
 fn nothing(status: Status) -> Outcome { Outcome { status, added: vec![], removed: vec![] } }
 
@@ -152,7 +152,7 @@ enum Seen { No, Ignored, Negated }
 struct Rules { top: String, cwd: String, /** The project's file without the tool's block. */ own: Option<String> }
 impl Rules {
     fn of(&self, dir: &str) -> Vec<Rule> {
-        let text = if dir == self.cwd { self.own.clone() } else { read_text(&join!(dir, ".gitignore")).ok() };
+        let text = if dir == self.cwd { self.own.clone() } else { regular(&join!(dir, ".gitignore")).ok().flatten() };
         text.map(|t| t.split('\n').filter_map(rule).collect()).unwrap_or_default()
     }
     fn at(&self, target: &str, is_dir: bool, up_to: &str) -> Seen {
@@ -208,6 +208,12 @@ pub fn collect(cwd: &str, paths: &[String]) -> Vec<Path> {
     out
 }
 
+/// `readRegularFileIfExists`: the text of a file that is there and is no link.
+fn regular(path: &str) -> R<Option<String>> {
+    match fs::symlink_metadata(path) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Ok(m) if !m.is_file() => return Ok(None), _ => {} }
+    match read_text(path) { Ok(t) => Ok(Some(t)), Err(e) if e.is("ENOENT") => Ok(None), Err(e) => Err(e) }
+}
+
 pub struct Change<'a> {
     pub cwd: &'a str,
     pub paths: &'a [Path],
@@ -221,7 +227,8 @@ pub struct Change<'a> {
 pub fn reconcile(c: &Change) -> R<Outcome> {
     let file = join!(c.cwd, ".gitignore");
     let root = git_root(c.cwd);
-    let old = match read_text(&file) { Ok(t) => Some(t), Err(e) if e.is("ENOENT") => None, Err(e) => return Err(e) };
+    if fs::symlink_metadata(&file).is_ok_and(|m| !m.is_file()) { return Ok(nothing(Status::Unsafe)) }
+    let old = regular(&file)?;
     if c.only_git && root.is_none() && old.is_none() { return Ok(nothing(Status::Skipped)) }
     let Ok(found) = old.as_ref().map_or(Ok(None), |t| block(&split(t).0)) else { return Ok(nothing(Status::Malformed)) };
     let before = found.map(|b| b.entries).unwrap_or_default();
@@ -248,6 +255,7 @@ pub fn say(o: &Outcome, dry: bool) {
     let name = pc::cyan(".gitignore");
     let verb = match (o.status, dry) {
         (Status::Malformed, _) => return ui::warning(format!("Skipped updating {name}: found {START} without matching {END}")),
+        (Status::Unsafe, _) => return ui::warning(format!("Skipped updating {name}: target is a symlink or not a regular file")),
         (Status::Created, false) => "Created", (Status::Created, true) => "Would create",
         (Status::Updated, false) => "Updated", (Status::Updated, true) => "Would update",
         _ => return,

@@ -7,7 +7,7 @@
 import { strict as assert } from "node:assert";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { before, test } from "node:test";
+import { before, describe, test } from "node:test";
 import { AGENTS, type How, opts, same, theirs } from "./both.ts";
 import { home, Hub, skillMd, write } from "./lib.ts";
 
@@ -17,6 +17,7 @@ const CASES: [string, string, string[]][] = [
   ["anthropics/skills", "c82f95bc9d46711013adb11f692bcd915f559ce0", ["frontend-design"]],
   ["heydamir/unslop", "896748a3220f50b16070b065941d9abba9e9b4f3", ["unslop"]],
 ];
+describe("both", { concurrency: 4 }, () => {
 for (const [repo, commit, names] of CASES) {
   const args = ["add", tree(repo, commit), ...names.flatMap((n) => ["-s", n])];
   test(`add -g ${repo}`, opts, async () => { await same([...args, "-g", "-y"]); });
@@ -89,7 +90,7 @@ for (const [args, how] of [
   [["made_up/root"], {}], [["made_up/root", "-s", "inner"], {}], [["made_up/root/skills"], {}],
   [["made_up/none"], { fails: /No valid skills found/ }], [["made_up/links"], {}], 
   // The tool finds nothing at a path that holds links: it turns git's sparse checkout off, which checks nothing out.
-  [["made_up/links/skills/a"], { fails: /No valid skills found/ }],
+  [["made_up/links/skills/a"], { says: /SKILLS_BROKEN_SYMLINK[\s\S]*SKILLS_SYMLINK_OUTSIDE_SKILL/ }],
   [["made_up/attributes"], {}], [["made_up/outer"], {}], [["made_up/outer/skills/o"], {}],
   [[P, "made_up/root"], {}],
 ] as [string[], How][]) {
@@ -104,7 +105,8 @@ test("add at a full commit, in either case, and never at a short one", opts, asy
   await same(["add", `${P}#${made.first}`, "-g", "-y"], { prepare });
   await same(["add", `${P}@${made.first.toUpperCase()}`, "-g", "-y"], { prepare });
   await same(["add", `${P}#${made.first.slice(0, 10)}`, "-g", "-y"], { prepare, fails: /Remote branch [0-9a-f]{10} not found/ });
-  await same(["add", `${P}#${"0".repeat(40)}`, "-g", "-y"], { prepare, fails: /Failed to clone/ });
+  // Git's two processes each say it, and either may be first.
+  await same(["add", `${P}#${"0".repeat(40)}`, "-g", "-y"], { prepare, fails: /Failed to clone/, tidy: (t) => t.replace(/fatal: (git |remote error: )upload-pack: not our ref/g, "fatal: not our ref") });
 });
 
 // Choosing: the agents, the skills, the scope, how they are put there, and what is printed.
@@ -228,3 +230,4 @@ for (const [what, name, args, change] of [
     assert.notEqual(readFileSync(join(homes[1], ".agents", "skills", name, "SKILL.md"), "utf8"), "stale\n");
   });
 }
+});

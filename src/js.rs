@@ -64,13 +64,8 @@ pub fn encode_uri(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// `parseInt(s, 10)`: the whole number a text starts with.
-pub fn parse_int(s: &str) -> Option<i64> {
-    let t = trim(s);
-    let (minus, t) = match t.strip_prefix('-') { Some(r) => (true, r), None => (false, t.strip_prefix('+').unwrap_or(t)) };
-    let n = t.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().ok()?;
-    Some(if minus { -n } else { n })
-}
+/// A limit from the environment: digits only, above 0 and exact as a number in JavaScript.
+pub fn limit(s: &str) -> Option<u64> { s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok())?.filter(|n| (1..1 << 53).contains(n)) }
 
 pub fn now_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) }
 

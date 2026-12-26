@@ -1,8 +1,8 @@
-//! Finding skills in a folder, as skills@1.11.0's `discoverSkills` does. Directory listings are sorted by name, as Node's
+//! Finding skills in a folder, as skills@1.12.2's `discoverSkills` does. Directory listings are sorted by name, as Node's
 //! `readdir` (libuv's scandir) returns them.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, MAIN_SEPARATOR};
 
 use crate::fs::{real, R};
 use crate::json::{Json, Obj};
@@ -20,7 +20,8 @@ pub struct Skill {
     pub path: String,
     /// `SKILL.md`, or the other casing it was found under.
     pub skill_md: String,
-    pub plugin_name: Option<String>,
+    /// The plugins its repo lists it under.
+    pub plugin_names: Vec<String>,
     /// `metadata.internal`: shown and matched by patterns only when asked for.
     pub internal: bool,
     pub metadata: Option<Json>,
@@ -38,6 +39,8 @@ pub struct Skill {
 impl Skill {
     /// `linkRoot`.
     pub fn root(&self) -> String { let r = self.link_root.as_ref().unwrap_or(&self.path); real(r).unwrap_or_else(|| r.clone()) }
+    /// The first plugin it belongs to, which is the one it is shown and recorded under.
+    pub fn plugin(&self) -> Option<String> { self.plugin_names.first().cloned() }
     /// `getSkillDisplayName`.
     pub fn display(&self) -> &str { &self.name }
     /// `sourceSkillName`: its name where it comes from.
@@ -138,13 +141,13 @@ pub fn parse_skill_md(path: &str, include_internal: bool, quiet: bool) -> Option
     let metadata = data.get("metadata").filter(|m| m.as_obj().is_some()).cloned();
     let internal = is_internal(metadata.as_ref());
     if internal && !include_internal { return None }
-    Some(Skill { name, description, path: crate::path::dirname(path), skill_md: basename(path), plugin_name: None, internal, metadata, repo_path: None, link_root: None, renamed_from: None, whole: false, site: None })
+    Some(Skill { name, description, path: crate::path::dirname(path), skill_md: basename(path), plugin_names: vec![], internal, metadata, repo_path: None, link_root: None, renamed_from: None, whole: false, site: None })
 }
 /// The skill in a folder, whatever its SKILL.md's casing.
 pub fn skill_at(dir: &str) -> Option<Skill> { parse_skill_md(&find_skill_md(dir)?, true, true) }
 
 /// `isSubpathSafe`.
-pub fn contained(base: &str, target: &str) -> bool { let (b, t) = (normalize(&resolve(&[base])), normalize(&resolve(&[target]))); t == b || t.starts_with(&format!("{b}{}", std::path::MAIN_SEPARATOR)) }
+pub fn contained(base: &str, target: &str) -> bool { let (b, t) = (normalize(&resolve(&[base])), normalize(&resolve(&[target]))); t == b || t.starts_with(&format!("{}{MAIN_SEPARATOR}", b.trim_end_matches(MAIN_SEPARATOR))) }
 
 /// `readContainedJson`.
 fn contained_json(base: &str, rel: &str) -> Option<Json> {
@@ -230,7 +233,7 @@ fn posix_normalize(p: &str) -> String {
 fn source_locked_names(base: &str) -> Vec<String> {
     let Some(lock) = contained_json(base, "skills-lock.json") else { return vec![] };
     if !matches!(lock.get("version").and_then(Json::as_num), Some(v) if v == 1.0 || v == 2.0) { return vec![] }
-    lock.get("skills").and_then(Json::as_obj).map(|s| s.keys().map(|k| normalize_name(k)).collect()).unwrap_or_default()
+    lock.get("skills").and_then(Json::as_obj).filter(|s| s.iter().all(|(_, e)| e.as_obj().is_some())).map(|s| s.keys().map(|k| normalize_name(k)).collect()).unwrap_or_default()
 }
 
 /// `normalizeSkillName`.
@@ -246,9 +249,10 @@ pub fn normalize_name(n: &str) -> String {
 
 const STANDARD_DIRS: [&str; 4] = ["skills", "skills/.curated", "skills/.experimental", "skills/.system"];
 pub const CONTAINER_SKIP: [&str; 3] = ["node_modules", ".git", "__pycache__"];
-const SKIP: [&str; 5] = ["node_modules", ".git", "__pycache__", "dist", "build"];
+pub const SKIP: [&str; 5] = ["node_modules", ".git", "__pycache__", "dist", "build"];
 
-struct Candidate { md: String, real: Option<String> }
+/// A SKILL.md, by its path and where that really is.
+struct Candidate { md: String, real: String }
 
 #[derive(Default)]
 pub struct Options<'a> {
@@ -258,6 +262,76 @@ pub struct Options<'a> {
     pub duplicates: bool,
     /// Folders looked in before any other (`knownSkillDirs`).
     pub known: &'a [String],
+    /// Every folder isn't gone through when the usual ones hold nothing (`skipFullSearch`).
+    pub usual_only: bool,
+}
+
+/// The repo skills are looked for in, and what is told apart by it.
+struct Repo<'a> { top: &'a str, real: Option<String>, locked: Vec<String>, dirs: Vec<&'static str> }
+impl<'a> Repo<'a> {
+    fn new(top: &'a str) -> Self { Repo { top, real: real(top), locked: source_locked_names(top), dirs: agents::project_dirs() } }
+    /// `isWithinDir`.
+    fn has(&self, real: &str) -> bool { self.real.as_deref().is_some_and(|b| real == b || real.starts_with(&format!("{}{MAIN_SEPARATOR}", b.trim_end_matches(MAIN_SEPARATOR)))) }
+    /// `isSourceInstalledProjectSkill`: one the repo itself installed from elsewhere.
+    fn installed(&self, s: &Skill) -> bool {
+        if self.locked.is_empty() { return false }
+        let rel = relative(self.top, &s.path).replace('\\', "/");
+        let rel = rel.split('/').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("/");
+        self.dirs.iter().any(|d| rel == *d || rel.starts_with(&format!("{d}/"))) && (self.locked.contains(&normalize_name(&s.name)) || self.locked.contains(&normalize_name(&basename(&s.path))))
+    }
+    /// `resolveContainedSkillMd`: the folder's SKILL.md, `SKILL.md` itself before other casings, that is a file inside the repo.
+    fn skill_md(&self, dir: &str, list: Option<&[Entry]>) -> Option<Candidate> {
+        self.real.as_ref()?;
+        let read;
+        let list = match list { Some(l) => l, None => { read = entries(dir)?; &read } };
+        let mut names: Vec<&Entry> = list.iter().filter(|e| e.name.to_lowercase() == "skill.md" && (e.is_file || e.is_link)).collect();
+        names.sort_by(|a, b| (a.name != "SKILL.md").cmp(&(b.name != "SKILL.md")).then_with(|| crate::js::order(&a.name, &b.name)));
+        names.into_iter().find_map(|e| {
+            let md = resolve(&[dir, &e.name]);
+            let at = real(&md).filter(|r| self.has(r))?;
+            (!e.is_link || is_file_following(&at)).then_some(Candidate { md, real: at })
+        })
+    }
+}
+
+/// `resolveRealCase`: a relative path matched segment by segment, exact first, then ignoring case. With a repo, a link must stay
+/// inside it and every segment be there; without one, what isn't there is kept as it is written.
+fn real_case(base: &str, rel: &str, repo: Option<&Repo>) -> Option<String> {
+    let segments: Vec<&str> = rel.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect();
+    let mut cur = base.to_string();
+    for (i, seg) in segments.iter().enumerate() {
+        let list = entries(&cur).unwrap_or_default();
+        let dirs: Vec<&Entry> = list.iter().filter(|e| e.is_dir || e.is_link).collect();
+        let lower = seg.to_lowercase();
+        let Some(m) = dirs.iter().find(|e| e.name == *seg).or_else(|| dirs.iter().find(|e| e.name.to_lowercase() == lower)) else { return repo.is_none().then(|| join!(cur, segments[i..].join("/"))) };
+        cur = join!(cur, m.name);
+        if m.is_link { match repo { None => return Some(join!(cur, segments[i + 1..].join("/"))), Some(r) => { real(&cur).filter(|n| r.has(n))?; } } }
+    }
+    Some(cur)
+}
+
+/// A folder skills are looked for in, and how many folders deep. `plugin`: it may be a skill itself.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Place { pub dir: String, pub depth: usize, plugin: bool }
+/// `getSkillSearchDirs`, for a folder whose repo isn't all there yet.
+pub fn search_places(at: &str) -> Vec<Place> { places(at, None) }
+fn places(at: &str, repo: Option<&Repo>) -> Vec<Place> {
+    let usual = STANDARD_DIRS.into_iter().chain(agents::project_dirs()).filter_map(|d| real_case(at, d, repo));
+    let holds_skills = || match entries(at).unwrap_or_default().iter().find(|e| e.name == "skills") {
+        Some(e) if e.is_dir => true,
+        Some(e) if e.is_link => repo.is_some_and(|r| real(&join!(at, "skills")).is_some_and(|d| r.has(&d) && Path::new(&d).is_dir())),
+        _ => false,
+    };
+    let top = Place { dir: at.into(), depth: if basename(&resolve(&[at])) == "skills" && !holds_skills() { 3 } else { 1 }, plugin: false };
+    let all = std::iter::once(top).chain(usual.chain(skills_sh_dirs(at)).map(|dir| Place { dir, depth: 3, plugin: false })).chain(plugin_skill_dirs(at).into_iter().map(|dir| Place { dir, depth: 1, plugin: true }));
+    let mut out: Vec<Place> = Vec::new();
+    for p in all {
+        match out.iter_mut().find(|q| q.dir == p.dir) {
+            Some(q) => if p.depth > q.depth { q.depth = p.depth; q.plugin = false } else if p.plugin && q.depth <= 1 && p.dir != at { q.plugin = true },
+            None => out.push(p),
+        }
+    }
+    out
 }
 
 /// `discoverSkills(top, subpath)`: only what is under `subpath`, when there is one.
@@ -266,110 +340,93 @@ pub fn discover(cx: &Cx, top: &str, subpath: Option<&str>, opts: &Options) -> R<
     if let Some(p) = subpath && !contained(top, &join!(top, p)) { return Err(crate::coded!(SKILLS_SUBPATH_OUTSIDE_REPO, "Invalid subpath: \"{p}\" resolves outside the repository directory. Subpath must not contain \"..\" segments that escape the base path.")) }
     let at = subpath.map_or_else(|| top.to_string(), |p| join!(top, p));
     let base = at.as_str();
-    let real_base = real(top);
-    let within = |t: &str| real_base.as_deref().is_some_and(|b| t == b || t.starts_with(&format!("{b}{}", std::path::MAIN_SEPARATOR)));
-    let locked = source_locked_names(top);
-    let groups = plugin_groups(base);
-    let project_dirs = agents::project_dirs();
-    let enhance = |mut s: Skill| { let key = resolve(&[&s.path]); s.plugin_name = groups.iter().find(|(d, _)| *d == key).map(|(_, n)| n.clone()); s };
-    let installed_here = |s: &Skill| {
-        if locked.is_empty() { return false }
-        let rel = relative(top, &s.path).replace('\\', "/");
-        let rel = rel.split('/').filter(|x| !x.is_empty()).collect::<Vec<_>>().join("/");
-        if !project_dirs.iter().any(|d| rel == *d || rel.starts_with(&format!("{d}/"))) { return false }
-        locked.contains(&normalize_name(&s.name)) || locked.contains(&normalize_name(&basename(&s.path)))
-    };
+    let repo = Repo::new(top);
+    let inside = |dir: &str| real(dir).is_some_and(|r| repo.has(&r));
+    let there = inside(base);
+    let groups = if there { plugin_groups(base) } else { vec![] };
     let mut skills: Vec<Skill> = Vec::new();
-    let mut names: Vec<String> = Vec::new();
     let mut parsed: Vec<String> = Vec::new();
-
-    if let Some(md) = find_skill_md(base) {
-        let p = resolve(&[&md]);
-        if let Some(r) = real(&p).filter(|r| within(r)) {
-            parsed.push(r);
-            if let Some(s) = parse_skill_md(&p, internal, false) && !installed_here(&s) {
-                names.push(s.name.clone());
-                skills.push(enhance(s));
-                if !opts.full_depth { return Ok(skills) }
-            }
-        }
-    }
-
-    // `resolveRealCase`: a relative path matched segment by segment, exact first, then ignoring case.
-    let real_case = |base: &str, rel: &str| -> Option<String> {
-        let mut cur = base.to_string();
-        for seg in rel.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".") {
-            let list = entries(&cur)?;
-            let dirs: Vec<&Entry> = list.iter().filter(|e| e.is_dir || e.is_link).collect();
-            let lower = seg.to_lowercase();
-            let m = dirs.iter().find(|e| e.name == seg).or_else(|| dirs.iter().find(|e| e.name.to_lowercase() == lower))?;
-            let next = join!(cur, m.name);
-            if m.is_link && !real(&next).is_some_and(|r| within(&r)) { return None }
-            cur = next;
-        }
-        Some(cur)
+    // Every plugin that lists a skill counts, also when what it lists is a second copy that isn't kept.
+    let add = |skills: &mut Vec<Skill>, s: Skill| {
+        let key = resolve(&[&s.path]);
+        let names = groups.iter().filter(|(d, _)| *d == key).map(|(_, n)| n.clone());
+        let kept = if opts.duplicates { None } else { skills.iter().rposition(|k| k.name == s.name) };
+        let at = kept.unwrap_or_else(|| { skills.push(s); skills.len() - 1 });
+        for n in names { if !skills[at].plugin_names.contains(&n) { skills[at].plugin_names.push(n) } }
     };
-    let sh = skills_sh_dirs(base);
-    let plugin_dirs = plugin_skill_dirs(base);
-    let mut raw: Vec<String> = vec![base.to_string()];
-    raw.extend(STANDARD_DIRS.iter().chain(project_dirs.iter()).filter_map(|d| real_case(base, d)));
-    raw.extend(sh);
-    let base_is_container = basename(&resolve(&[base])) == "skills" && !Path::new(&join!(base, "skills")).is_dir();
-    let deep: Vec<String> = raw.iter().skip(if base_is_container { 0 } else { 1 }).cloned().collect();
-    let mut dirs: Vec<String> = Vec::new();
-    for d in raw.iter().chain(plugin_dirs.iter()) { if !dirs.contains(d) { dirs.push(d.clone()) } }
 
-    let candidate = |md: String| { let md = resolve(&[&md]); let r = real(&md); Candidate { md, real: r } };
-    fn collect(dir: &str, max: usize, depth: usize, list: Option<Vec<Entry>>, out: &mut Vec<String>) {
-        let Some(list) = list.or_else(|| entries(dir)) else { return };
-        for e in list.iter().filter(|e| e.is_dir) {
-            let child = join!(dir, e.name);
-            if let Some(md) = find_skill_md(&child) { out.push(md) } else if depth < max && !CONTAINER_SKIP.contains(&e.name.as_str()) { collect(&child, max, depth + 1, None, out) }
+    if there && let Some(c) = repo.skill_md(base, None) {
+        parsed.push(c.real);
+        if let Some(s) = parse_skill_md(&c.md, internal, false) && !repo.installed(&s) {
+            add(&mut skills, s);
+            if !opts.full_depth { return Ok(skills) }
         }
     }
-    let mut cands: Vec<Candidate> = Vec::new();
-    for d in &dirs {
-        let Some(list) = entries(d) else { continue };
-        if plugin_dirs.contains(d) && !deep.contains(d) && let Some(md) = skill_md_in(d, &list) { cands.push(candidate(md)); continue }
-        let mut found = Vec::new();
-        collect(d, if deep.contains(d) { 3 } else { 1 }, 1, Some(list), &mut found);
-        cands.extend(found.into_iter().map(candidate));
+
+    fn collect(repo: &Repo, dir: &str, max: usize, depth: usize, out: &mut Vec<Candidate>) {
+        for e in entries(dir).unwrap_or_default().iter().filter(|e| e.is_dir) {
+            let child = join!(dir, e.name);
+            if let Some(c) = repo.skill_md(&child, None) { out.push(c) } else if depth < max && !CONTAINER_SKIP.contains(&e.name.as_str()) { collect(repo, &child, max, depth + 1, out) }
+        }
     }
     let mut register = |cands: Vec<Candidate>, skills: &mut Vec<Skill>| {
         let mut todo = Vec::new();
         for c in cands {
-            let Some(r) = c.real.filter(|r| within(r)) else { continue };
-            if parsed.contains(&r) { continue }
-            parsed.push(r);
+            if parsed.contains(&c.real) { continue }
+            parsed.push(c.real);
             todo.push(c.md);
         }
-        for s in todo.iter().filter_map(|md| parse_skill_md(md, internal, false)) {
-            if !opts.duplicates && names.contains(&s.name) || installed_here(&s) { continue }
-            names.push(s.name.clone());
-            skills.push(enhance(s));
-        }
+        for s in todo.iter().filter_map(|md| parse_skill_md(md, internal, false)) { if !repo.installed(&s) { add(skills, s) } }
     };
     let known: Vec<Candidate> = opts.known.iter().filter_map(|d| {
         if !contained(top, &join!(top, d)) { return None }
-        let dir = real_case(top, &normalize(d))?;
-        real(&dir).filter(|r| within(r))?;
-        find_skill_md(&dir).map(candidate)
+        let dir = real_case(top, &normalize(d), Some(&repo)).filter(|d| inside(d))?;
+        repo.skill_md(&dir, None)
     }).collect();
     register(known, &mut skills);
+    if !there { return Ok(skills) }
+    let mut cands = Vec::new();
+    for p in places(base, Some(&repo)) {
+        if !inside(&p.dir) { continue }
+        if p.plugin && let Some(c) = repo.skill_md(&p.dir, None) { cands.push(c); continue }
+        collect(&repo, &p.dir, p.depth, 1, &mut cands);
+    }
     register(cands, &mut skills);
-    if skills.is_empty() || opts.full_depth {
+    if !opts.usual_only && (skills.is_empty() || opts.full_depth) {
         // `findSkillDirs`: the folder itself, then every subfolder to depth 5.
-        fn walk(dir: &str, depth: usize, out: &mut Vec<String>) {
+        fn walk(repo: &Repo, dir: &str, depth: usize, out: &mut Vec<Candidate>) {
             if depth > 5 { return }
             let list = entries(dir).unwrap_or_default();
-            if let Some(md) = skill_md_in(dir, &list) { out.push(md) }
-            for e in list.iter().filter(|e| e.is_dir && !SKIP.contains(&e.name.as_str())) { walk(&join!(dir, e.name), depth + 1, out) }
+            out.extend(repo.skill_md(dir, Some(&list)));
+            for e in list.iter().filter(|e| e.is_dir && !SKIP.contains(&e.name.as_str())) { walk(repo, &join!(dir, e.name), depth + 1, out) }
         }
         let mut all = Vec::new();
-        walk(base, 0, &mut all);
-        register(all.into_iter().map(candidate).collect(), &mut skills);
+        walk(&repo, base, 0, &mut all);
+        register(all, &mut skills);
     }
     Ok(skills)
+}
+
+/// `discoverSkillsAtPaths`: the skills whose SKILL.md is at these paths of the repo, and whether all of them are there.
+pub fn discover_at(cx: &Cx, top: &str, paths: &[String], include_internal: bool) -> (Vec<Skill>, bool) {
+    let repo = Repo::new(top);
+    let groups = plugin_groups(top);
+    let mut seen: Vec<String> = Vec::new();
+    let (mut skills, mut all) = (Vec::new(), true);
+    for path in paths {
+        let path = crate::re!(r"/+").replace_all(&path.replace('\\', "/"), "/").into_owned();
+        if seen.contains(&path) { continue }
+        let md = resolve(&[top, path.trim_start_matches('/')]);
+        let dir = crate::path::dirname(&md);
+        let inside = |p: &str| real(p).is_some_and(|r| repo.has(&r));
+        let ok = contained(top, &join!(top, path)) && !path.starts_with('/') && basename(&md).to_lowercase() == "skill.md" && inside(&dir) && inside(&md) && is_file_following(&md);
+        seen.push(path);
+        match ok.then(|| parse_skill_md(&md, include_internal || cx.internal(), false)).flatten().filter(|s| !repo.installed(s)) {
+            Some(mut s) => { let key = resolve(&[&s.path]); for (_, n) in groups.iter().filter(|(d, _)| *d == key) { if !s.plugin_names.contains(n) { s.plugin_names.push(n.clone()) } } skills.push(s) }
+            None => all = false,
+        }
+    }
+    (skills, all)
 }
 
 /// `matchSkillName`: case-insensitive matches, else normalised ones, by position.

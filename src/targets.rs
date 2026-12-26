@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::cx::{agent_id, Cx};
 use crate::discover::strip_escapes;
 use crate::fs::{Error, R};
+use crate::output::some_of;
 use crate::place::{default_mode, Mode, Target};
 use crate::prompt::{self, Item, Locked, Search};
 use crate::ui::{self, pc, Spinner};
@@ -31,12 +32,15 @@ pub fn with_universal(mut list: List) -> List {
     js::unique(&mut list);
     list
 }
-/// `nonInteractiveTargetAgents`.
-pub fn automatic(cx: &Cx, prefer_exclusive: bool) -> List {
-    if let Some(a) = cx.caller().and_then(agent_id).and_then(agents::find) { return with_universal(vec![a]) }
+/// `nonInteractiveTargetAgents`: of the ones `cfg` allows.
+pub fn automatic(cx: &Cx, prefer_exclusive: bool, cfg: &Config) -> List {
+    let allowed = |l: List| -> List { l.into_iter().filter(|a| cfg.allows(a.id)).collect() };
+    let every = || allowed(agents::all().iter().collect());
+    if let Some(a) = cx.caller().and_then(agent_id).and_then(agents::find) { let l = allowed(with_universal(vec![a])); if !l.is_empty() { return l } }
     let found = agents::detected(cx);
-    if prefer_exclusive && let Some(a) = found.iter().find(|a| a.eve) { return vec![a] }
-    if found.is_empty() { agents::all().iter().collect() } else { with_universal(found) }
+    if prefer_exclusive && let Some(a) = found.iter().find(|a| a.eve && cfg.allows(a.id)) { return vec![a] }
+    let l = if found.is_empty() { vec![] } else { allowed(with_universal(found)) };
+    if l.is_empty() { every() } else { l }
 }
 /// `validateRequestedAgents`.
 pub fn check(names: &[String], cfg: &Config) -> R<()> {
@@ -47,9 +51,9 @@ pub fn check(names: &[String], cfg: &Config) -> R<()> {
 /// `skipAgentsWithoutGlobalDir`. `named`: agents asked for by name stay, to be told why.
 pub fn skip_without_global(list: List, global: bool, named: &[String]) -> List {
     let keep = |a: &&Agent| a.has_global() || named.iter().any(|n| n == a.id);
-    let gone: Vec<&str> = list.iter().filter(|a| !keep(a)).map(|a| a.name).collect();
+    let gone: Vec<String> = list.iter().filter(|a| !keep(a)).map(|a| a.name.to_string()).collect();
     if !global || gone.is_empty() || !list.iter().any(|a| a.has_global()) { return list }
-    ui::info(format!("Skipping {}: no global skills directory", gone.join(", ")));
+    ui::info(format!("Skipping {}: no global skills directory", some_of(&gone, 5)));
     list.into_iter().filter(|a| keep(a)).collect()
 }
 
@@ -76,22 +80,27 @@ pub fn choose_beside_universal(cx: &Cx, others: &[&'static Agent], universal: &[
 fn ask(cx: &Cx, cfg: &Config, global: bool, found: &[&'static Agent]) -> Option<List> {
     let there = |a: &&Agent| cfg.allows(a.id) && (!global || a.has_global());
     let covered = |a: &&Agent| if global { a.reads_canonical_globally() } else { a.universal() };
-    let others: List = agents::all().iter().filter(|a| !a.eve && there(a) && !covered(a)).collect();
+    let mut others: List = agents::all().iter().filter(|a| !a.eve && there(a) && !covered(a)).collect();
+    others.sort_by_key(|a| !found.contains(a));
     let universal: List = agents::all().iter().filter(|a| a.in_universal_list() && there(a) && covered(a)).collect();
     choose_beside_universal(cx, &others, &universal, global, found, false)
 }
 
-fn ask_scope() -> R<bool> {
-    let all = [("Project", "Install in current directory (committed with your project)"), ("Global", "Install in home directory (available across all projects)")];
-    prompt::select("Installation scope", &all.map(|(l, h)| Item { hint: Some(h.into()), ..Item::of(l, l) }), 0).map(|i| i == 1).ok_or_else(cancelled)
+/// `promptForInstallScope`: the last one chosen is offered first.
+fn ask_scope(cx: &Cx) -> R<bool> {
+    let all = [("Project", "Current directory · committed with your project"), ("Global", "Home directory · available across all projects")];
+    let last = locks::last_scope(cx).ok().flatten().unwrap_or(false);
+    let global = prompt::select("Installation scope", &all.map(|(l, h)| Item { hint: Some(h.into()), ..Item::of(l, l) }), usize::from(last)).map(|i| i == 1).ok_or_else(cancelled)?;
+    let _ = locks::save_scope(cx, global);
+    Ok(global)
 }
 fn ask_mode() -> R<Mode> {
-    let all = [("Symlink (Recommended)", "Single source of truth, easy updates"), ("Copy to all agents", "Independent copies for each agent")];
+    let all = [("Symlink (Recommended)", "Single source of truth in .agents/skills, easy updates"), ("Copy to all agents", "Independent copies in each agent directory")];
     prompt::select("Installation method", &all.map(|(l, h)| Item { hint: Some(h.into()), ..Item::of(l, l) }), 0).map(|i| if i == 1 { Mode::Copy } else { Mode::Symlink }).ok_or_else(cancelled)
 }
 /// `confirmProceed`.
-pub fn proceed(yes: bool, initial: bool) -> R<()> {
-    if yes || prompt::confirm("Proceed with installation?", initial) == Some(true) { Ok(()) } else { Err(cancelled()) }
+pub fn proceed(yes: bool, initial: bool, question: &str) -> R<()> {
+    if yes || prompt::confirm(question, initial) == Some(true) { Ok(()) } else { Err(cancelled()) }
 }
 
 /// What the command line says about targets.
@@ -106,7 +115,7 @@ impl Chosen { pub fn explicit(&self) -> bool { self.explicit } }
 fn detect(cx: &Cx, sp: &mut Spinner) -> List {
     sp.start("Loading agents…");
     let l = agents::detected(cx);
-    if l.len() > 1 { sp.stop(format!("Detected {} of {} supported agents: {}", l.len(), agents::all().len(), l.iter().map(|a| a.name).collect::<Vec<_>>().join(", "))) } else { sp.clear() }
+    if l.len() > 1 { sp.stop(format!("Detected {} agents: {}", l.len(), some_of(&l.iter().map(|a| a.name.to_string()).collect::<Vec<_>>(), 5))) } else { sp.clear() }
     l
 }
 /// `chooseTargetAgents`. `exclusive`: whether a project of Eve's own gets Eve alone, and the question that asks it.
@@ -118,7 +127,7 @@ pub fn choose_agents(cx: &Cx, cfg: &Config, o: &Asked, exclusive: Option<Exclusi
     if !o.agents.is_empty() { return made(o.agents.iter().filter_map(|a| agents::find(a)).collect(), scope, false, None) }
     let found: List = detect(cx, sp).into_iter().filter(|a| cfg.allows(a.id)).collect();
     let interactive = |mut scope: Option<bool>| -> R<Chosen> {
-        if scope.is_none() { scope = Some(ask_scope()?) }
+        if scope.is_none() { scope = Some(ask_scope(cx)?) }
         let l = ask(cx, cfg, scope == Some(true), &found).ok_or_else(cancelled)?;
         Ok(Chosen { agents: l, scope, explicit: true, automatic: None })
     };
@@ -159,12 +168,16 @@ pub struct Final { pub agents: List, pub targets: Vec<Target>, pub global: bool 
 pub fn finalize(cx: &Cx, c: Chosen, o: &Asked) -> R<Final> {
     let mut list = c.agents;
     if !o.subagents.is_empty() { list.extend(agents::all().iter().filter(|a| a.eve)); js::unique(&mut list) }
-    let scope = if c.scope.is_none() && !o.yes && list.iter().any(|a| a.has_global()) { Some(ask_scope()?) } else { c.scope };
+    let scope = if c.scope.is_none() && !o.yes && list.iter().any(|a| a.has_global()) { Some(ask_scope(cx)?) } else { c.scope };
     let global = scope == Some(true);
     if !c.explicit { list = skip_without_global(list, global, &o.named) }
     match c.automatic {
         Some(true) => ui::info(format!("Installing to all {} agents", list.len())),
-        Some(false) => ui::info(format!("Installing to: {}", list.iter().map(|a| pc::cyan(a.name)).collect::<Vec<_>>().join(", "))),
+        Some(false) => {
+            let mut l = list.clone();
+            l.sort_by_key(|a| if !a.universal() { 0 } else if a.in_universal_prompt() { 1 } else { 2 });
+            ui::info(format!("Installing to: {}", some_of(&l.iter().map(|a| pc::cyan(a.name)).collect::<Vec<_>>(), 5)));
+        }
         None => {}
     }
     let subs = if list.iter().any(|a| a.eve) { subagents(cx, o, global)? } else { vec![None] };

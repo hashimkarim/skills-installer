@@ -3,12 +3,13 @@
 use crate::args::{flag, flag_s, opt_s, Opt, Takes};
 use crate::config::Config;
 use crate::cx::Cx;
-use crate::discover::sanitize_metadata;
+use crate::discover::{sanitize_metadata, strip_escapes};
 use crate::fs::{Error, R};
 use crate::installed::{self, Installed};
 use crate::json::{Json, Obj};
-use crate::output::{short, some_of, title};
-use crate::place::folder_name;
+use crate::output::{display, some_of, title};
+use crate::path::dirname;
+use crate::place::{canonical_root, folder_name};
 use crate::ui::{self, sgr};
 use crate::{agents, js, locks};
 
@@ -38,7 +39,6 @@ fn renamed(e: Option<&Obj>) -> String { e.and_then(|e| e.str("skillName")).filte
 fn dim() -> String { sgr("38;5;102") }
 fn reset() -> String { sgr("0") }
 fn len(s: &str) -> usize { s.encode_utf16().count() }
-fn pad(s: &str, to: usize) -> String { format!("{s}{}", " ".repeat(to.saturating_sub(len(s)))) }
 
 /// `runList`.
 pub fn run(cx: &Cx, args: &[String], cfg: &Config) -> R<()> {
@@ -56,13 +56,13 @@ pub fn run(cx: &Cx, args: &[String], cfg: &Config) -> R<()> {
     let state = State::new(&there, locked, only.is_some());
     let names = |s: &Installed| s.agents.iter().map(|a| a.name.to_string()).collect::<Vec<_>>();
     if p.has("json") {
-        let row = |name: &str, path: Option<&str>, agents: Vec<String>, e: Option<&Obj>, status: &str| {
+        let row = |name: &str, path: Option<&str>, agents: &[&'static agents::Agent], e: Option<&Obj>, status: &str| {
             let of = |k: &str| e.and_then(|e| e.get(k)).cloned().unwrap_or(Json::Null);
-            Json::Obj(Obj::new().with("name", name).with("path", path.map_or(Json::Null, Json::from)).with("scope", if global { "global" } else { "project" }).with("agents", &agents)
+            Json::Obj(Obj::new().with("name", name).with("path", path.map_or(Json::Null, Json::from)).with("scope", if global { "global" } else { "project" }).with("agents", agents.iter().map(|a| a.name.to_string()).collect::<Vec<_>>()).with("agentIds", agents.iter().map(|a| a.id.to_string()).collect::<Vec<_>>())
                 .with("source", of("source")).with("sourceUrl", of("sourceUrl")).with("sourceType", of("sourceType")).with("renamedFrom", of("skillName")).with("status", status))
         };
-        let mut rows: Vec<Json> = there.iter().map(|s| row(&s.name, Some(&s.path), names(s), state.entry(&s.name), state.status(s).name())).collect();
-        rows.extend(state.missing.iter().map(|(n, e)| row(n, None, vec![], Some(e), "missing")));
+        let mut rows: Vec<Json> = there.iter().map(|s| row(&s.name, Some(&s.path), &s.agents, state.entry(&s.name), state.status(s).name())).collect();
+        rows.extend(state.missing.iter().map(|(n, e)| row(n, None, &[], Some(e), "missing")));
         ui::line(&Json::Arr(rows).pretty());
         return Ok(());
     }
@@ -71,19 +71,26 @@ pub fn run(cx: &Cx, args: &[String], cfg: &Config) -> R<()> {
         ui::line(&format!("{dim}No {} skills found.{reset}\n{dim}Try listing {}{reset}", if global { "global" } else { "project" }, if global { "project skills without -g" } else { "global skills with -g" }));
         return Ok(());
     }
+    let home = canonical_root(cx.base(global));
+    let at_home = |s: &Installed| dirname(&s.path) == home;
     let print = |l: &[&Installed], indent: &str| {
-        let name = l.iter().map(|s| len(&sanitize_metadata(&s.name))).max().unwrap_or(0);
-        let path = l.iter().map(|s| len(&short(cx, &s.path))).max().unwrap_or(0);
-        for s in l {
+        let rows: Vec<(String, bool)> = l.iter().map(|s| {
             let e = state.entry(&s.name);
-            let agents = if s.agents.is_empty() { format!("{yellow}not linked{reset}") } else { some_of(&names(s), 5) };
+            let agents = if s.agents.is_empty() { format!("{yellow}not linked{reset}") } else { some_of(&names(s), 3) };
             let source = e.and_then(|e| e.str("source")).filter(|s| !s.is_empty()).map_or_else(|| format!("{yellow}untracked{reset}"), |x| format!("{}{}", sanitize_metadata(x), renamed(e)));
-            let changed = if state.status(s) == Status::Modified { format!("  {yellow}modified{reset} {dim}(differs from the lock){reset}") } else { String::new() };
-            ui::line(&format!("{indent}{cyan}{}{reset} {dim}{}{reset}\n{indent}  {dim}Agents:{reset} {agents}  {dim}Source:{reset} {source}{changed}", pad(&sanitize_metadata(&s.name), name), pad(&short(cx, &s.path), path)));
-        }
+            let changed = if state.status(s) == Status::Modified { format!("  {yellow}modified{reset}") } else { String::new() };
+            let path = if at_home(s) { String::new() } else { format!("  {dim}{}{reset}", display(cx, &s.path)) };
+            let (agents, source) = (format!("{indent}  {dim}Agents:{reset} {agents}"), format!("{dim}Source:{reset} {source}"));
+            let one = format!("{agents}  {dim}·{reset}  {source}");
+            let long = len(&strip_escapes(&one)) > 88;
+            (format!("{indent}{cyan}{}{reset}{changed}{path}\n{}", sanitize_metadata(&s.name), if long { format!("{agents}\n{indent}  {source}") } else { one }), long)
+        }).collect();
+        let apart = rows.iter().any(|r| r.1);
+        for (i, (text, _)) in rows.iter().enumerate() { if apart && i > 0 { ui::line("") } ui::line(text) }
         ui::line("");
     };
-    ui::line(&format!("{bold}{} Skills{reset}\n", if global { "Global" } else { "Project" }));
+    let at = if there.iter().any(at_home) { format!("  {dim}{}{reset}", display(cx, &home)) } else { String::new() };
+    ui::line(&format!("{bold}{} Skills{reset}{at}\n", if global { "Global" } else { "Project" }));
     let plugin = |s: &Installed| state.entry(&s.name).and_then(|e| e.str("pluginName")).filter(|p| !p.is_empty());
     let mut groups: Vec<&str> = there.iter().filter_map(plugin).collect();
     groups.sort_by(|a, b| js::order(a, b));
@@ -92,7 +99,7 @@ pub fn run(cx: &Cx, args: &[String], cfg: &Config) -> R<()> {
     let rest: Vec<&Installed> = there.iter().filter(|s| plugin(s).is_none()).collect();
     if groups.is_empty() { print(&rest, "") } else if !rest.is_empty() { ui::line(&format!("{bold}General{reset}")); print(&rest, "  ") }
     if !state.missing.is_empty() {
-        ui::line(&format!("{bold}Missing{reset} {dim}(in the lock file, not on disk){reset}"));
+        ui::line(&format!("{bold}Missing{reset} {dim}(not on disk){reset}"));
         for (n, e) in &state.missing { ui::line(&format!("  {cyan}{}{reset}  {dim}Source:{reset} {}{}", sanitize_metadata(n), sanitize_metadata(e.str("source").unwrap_or("")), renamed(Some(e)))) }
         ui::line("");
     }

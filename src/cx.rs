@@ -67,7 +67,7 @@ impl Cx {
     /// How many sources are fetched at once (`fetchConcurrency`), and how many addresses are asked (`httpConcurrency`).
     pub fn fetches(&self) -> usize { self.at_once(4) }
     pub fn asks(&self) -> usize { self.at_once(10) }
-    fn at_once(&self, usual: usize) -> usize { self.env.get("SKILLS_CLONE_CONCURRENCY").and_then(crate::js::parse_int).and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(usual) }
+    fn at_once(&self, usual: usize) -> usize { self.env.get("SKILLS_CLONE_CONCURRENCY").and_then(crate::js::limit).map_or(usual, |n| usize::try_from(n).unwrap_or(usize::MAX)) }
 
     /// `INSTALL_INTERNAL_SKILLS`.
     pub fn internal(&self) -> bool { matches!(self.env.get("INSTALL_INTERNAL_SKILLS"), Some("1" | "true")) }

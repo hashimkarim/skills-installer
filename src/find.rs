@@ -7,7 +7,8 @@ use crate::args::{self, flag, opt, Takes};
 use crate::config::Config;
 use crate::cx::Cx;
 use crate::fs::{Error, R};
-use crate::parse::{self};
+use crate::js::encode_uri;
+use crate::parse::{self, Kind};
 use crate::search::{self, Hit};
 use crate::term::{Event, Keys};
 use crate::ui::{self, sgr};
@@ -34,9 +35,14 @@ fn dim(s: &str) -> String { format!("{}{s}{}", sgr("38;5;102"), sgr("0")) }
 fn text(s: &str) -> String { format!("{}{s}{}", sgr("38;5;145"), sgr("0")) }
 fn badge(n: f64) -> String { let i = installs(n); if i.is_empty() { i } else { format!(" {}{i}{}", sgr("36"), sgr("0")) } }
 
-fn find(cx: &Cx, query: &str, owner: Option<&str>) -> (Vec<Hit>, usize) { search::ranked(query, &|q| Ok(search::exact(cx, q, owner).unwrap_or_default())).unwrap_or_default() }
+fn find(cx: &Cx, query: &str, owner: Option<&str>) -> R<(Vec<Hit>, usize)> { search::ranked(query, &|q| search::exact(cx, q, owner)) }
+/// `formatInstallArg`.
+fn install_arg(cx: &Cx, h: &Hit) -> String {
+    let from = if h.source.is_empty() { &h.slug } else { &h.source };
+    match parse::source(from, &cx.cwd, &cx.env, None) { Ok(s) if s.kind == Kind::WellKnown => format!("{}#@{}", s.url.split('#').next().unwrap_or(""), encode_uri(&h.name)), _ => format!("{from}@{}", h.name) }
+}
 
-pub fn run(cx: &Cx, o: &Options, errors: &[Error]) -> R<()> {
+pub fn run(cx: &Cx, o: &Options, errors: &[Error], cfg: &Config) -> R<()> {
     let owner = o.owner.as_deref();
     if !errors.is_empty() {
         for e in errors { ui::warn(e) }
@@ -47,12 +53,12 @@ pub fn run(cx: &Cx, o: &Options, errors: &[Error]) -> R<()> {
     let base = search::base(cx);
     if !o.query.is_empty() {
         let q = &o.query;
-        let (hits, exact) = find(cx, q, owner);
+        let (hits, exact) = match find(cx, q, owner) { Ok(f) => f, Err(e) => { ui::err_line(&ui::format_error(&search::failure(&e))); ui::fail(); return Ok(()) } };
         if hits.is_empty() { ui::line(&dim(&format!("No skills found for \"{q}\"{}", owner.map_or(String::new(), |o| format!(" from owner \"{o}\""))))); return Ok(()) }
-        ui::line(&format!("{} skills add <owner/repo@skill>\n", dim("Install with")));
+        ui::line(&format!("{} skills add <source>\n", dim("Install with")));
         for (i, h) in hits.iter().enumerate() {
             if i == exact { ui::line(&format!("{}\n", dim(&if exact == 0 { format!("No skills matched every term in \"{q}\". Partial matches:") } else { format!("Partial matches (some terms of \"{q}\"):") }))) }
-            ui::line(&format!("{}{}\n{}\n", text(&format!("{}@{}", if h.source.is_empty() { &h.slug } else { &h.source }, h.name)), badge(h.installs.unwrap_or(0.0)), dim(&format!("└ {base}/{}", h.slug))));
+            ui::line(&format!("{}{}\n{}\n", text(&install_arg(cx, h)), badge(h.installs.unwrap_or(0.0)), dim(&format!("└ {base}/{}", h.slug))));
         }
         return Ok(());
     }
@@ -64,7 +70,7 @@ pub fn run(cx: &Cx, o: &Options, errors: &[Error]) -> R<()> {
     let from = if h.source.is_empty() { &h.slug } else { &h.source };
     ui::line(&format!("\n{}Installing {}{}{} from {}…\n", sgr("38;5;145"), sgr("1"), h.name, sgr("0"), dim(from)));
     let (words, options, _) = add::parse(&[from.clone(), "--skill".into(), h.name.clone()]);
-    add::run(cx, words.first().map(String::as_str), options, &Config::default())?;
+    add::run(cx, words.first().map(String::as_str), options, cfg)?;
     // `owner/repo`, with or without `@skill`.
     let repo = from.rfind('@').filter(|i| *i > 0).map_or(from.as_str(), |i| &from[..i]);
     let public = repo.split('/').filter(|p| !p.is_empty()).count() == 2 && repo.matches('/').count() == 1
@@ -75,55 +81,79 @@ pub fn run(cx: &Cx, o: &Options, errors: &[Error]) -> R<()> {
 }
 
 /// `runSearchPrompt`: searched for as it is typed.
+#[derive(Default)]
+struct Search { query: Vec<char>, hits: Vec<Hit>, at: usize, busy: bool, failed: Option<String>, drawn: usize }
+impl Search {
+    fn draw(&mut self) {
+        let mut l = vec![format!("{} {}{}_{}", text("Search skills:"), self.query.iter().collect::<String>(), sgr("1"), sgr("0")), String::new()];
+        if self.query.len() < 2 { l.push(dim("Start typing to search (min 2 chars)")) }
+        else if let Some(why) = &self.failed { l.push(why.clone()) }
+        else if self.hits.is_empty() { l.push(dim(if self.busy { "Searching…" } else { "No skills found" })) }
+        else {
+            let start = (self.at + 1).saturating_sub(8);
+            let shown = &self.hits[start..self.hits.len().min(start + 8)];
+            let long = |s: &str| s.encode_utf16().count();
+            let widest = |f: &dyn Fn(&Hit) -> usize| shown.iter().map(f).max().unwrap_or(0).min(32);
+            let (names, sources) = (widest(&|h| long(&h.name)), widest(&|h| long(&h.source)));
+            let pad = |to: usize, s: &str| " ".repeat(to.saturating_sub(long(s)));
+            for (i, h) in shown.iter().enumerate() {
+                let on = start + i == self.at;
+                let name = format!("{}{}{}{}", sgr(if on { "1" } else { "38;5;145" }), h.name, sgr("0"), pad(names, &h.name));
+                let from = if sources > 0 { format!("  {}{}", dim(&h.source), pad(sources, &h.source)) } else { String::new() };
+                let count = badge(h.installs.unwrap_or(0.0));
+                l.push(format!("  {} {name}{from}{}{count}{}", if on { format!("{}❯{}", sgr("36"), sgr("0")) } else { " ".into() }, if count.is_empty() { "" } else { " " }, if self.busy && i == 0 { format!(" {}", dim("…")) } else { String::new() }));
+            }
+            let after = self.hits.len() - start - shown.len();
+            let more: Vec<String> = [("↑", start), ("↓", after)].iter().filter(|(_, n)| *n > 0).map(|(sign, n)| format!("{sign} {n} more")).collect();
+            if !more.is_empty() { l.push(format!("    {}", dim(&more.join("  ")))) }
+        }
+        l.extend([String::new(), dim("↑↓ navigate · enter select · esc cancel")]);
+        ui::out(&format!("{}\x1b[J{}\n", if self.drawn > 0 { format!("\x1b[{}A\x1b[1G", self.drawn) } else { String::new() }, l.join("\n")));
+        self.drawn = l.len();
+    }
+}
 fn pick(cx: &Cx, owner: Option<&str>) -> Option<Hit> {
     let mut keys = Keys::new(Duration::from_millis(500));
-    let (mut hits, mut at, mut query, mut busy, mut drawn): (Vec<Hit>, usize, String, bool, usize) = (vec![], 0, String::new(), false, 0);
-    let mut due: Option<Instant> = None;
+    let mut p = Search::default();
+    // Which query an answer is for: one that comes after another key is of no use.
+    let (mut turn, mut due): (usize, Option<Instant>) = (0, None);
     ui::out("\x1b[?25l");
-    let mut draw = |hits: &[Hit], at: usize, query: &str, busy: bool| {
-        let mut l = vec![format!("{} {query}{}_{}", text("Search skills:"), sgr("1"), sgr("0")), String::new()];
-        if query.len() < 2 { l.push(dim("Start typing to search (min 2 chars)")) } else if hits.is_empty() { l.push(dim(if busy { "Searching…" } else { "No skills found" })) }
-        else {
-            for (i, h) in hits.iter().take(8).enumerate() {
-                let on = i == at;
-                l.push(format!("  {} {}{}{}{}{}{}", if on { format!("{}>{}", sgr("1"), sgr("0")) } else { " ".into() }, if on { sgr("1") } else { sgr("38;5;145") }, h.name, sgr("0"), if h.source.is_empty() { String::new() } else { format!(" {}", dim(&h.source)) }, badge(h.installs.unwrap_or(0.0)), if busy && i == 0 { format!(" {}", dim("…")) } else { String::new() }));
-            }
-        }
-        l.extend([String::new(), dim("up/down navigate | enter select | esc cancel")]);
-        ui::out(&format!("{}\x1b[J{}\n", if drawn > 0 { format!("\x1b[{drawn}A\x1b[1G") } else { String::new() }, l.join("\n")));
-        drawn = l.len();
-    };
-    draw(&hits, at, &query, busy);
+    p.draw();
     let picked = std::thread::scope(|s| {
         let (tell, told) = mpsc::channel();
         loop {
-            let mut change = None;
+            let mut change = false;
             match keys.within(Duration::from_millis(20)) {
-                None => {}
-                Some(Event::Resized) => {}
+                None | Some(Event::Resized) => {}
                 Some(Event::End) => return None,
                 Some(Event::Key(k)) => match k.name.as_str() {
                     "escape" => return None,
                     "c" if k.ctrl => return None,
-                    "return" => return hits.get(at).cloned(),
-                    n if n == "up" || (k.ctrl && n == "p") => { at = at.saturating_sub(1); draw(&hits, at, &query, busy) }
-                    n if n == "down" || (k.ctrl && n == "n") => { at = (at + 1).min(hits.len().saturating_sub(1)); draw(&hits, at, &query, busy) }
-                    "backspace" => if query.pop().is_some() { change = Some(()) },
-                    _ => if let (1, false, false, Some(c @ ' '..='~')) = (k.seq.len(), k.ctrl, k.meta, k.seq.chars().next()) { query.push(c); change = Some(()) },
+                    "return" => if !p.busy { return p.hits.get(p.at).cloned() },
+                    n if n == "up" || (k.ctrl && n == "p") => { p.at = p.at.saturating_sub(1); p.draw() }
+                    n if n == "down" || (k.ctrl && n == "n") => { p.at = (p.at + 1).min(p.hits.len().saturating_sub(1)); p.draw() }
+                    "backspace" => change = p.query.pop().is_some(),
+                    _ => if !k.ctrl && !k.meta && !k.seq.is_empty() && !k.seq.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) { p.query.extend(k.seq.chars()); change = true },
                 },
             }
-            if change.is_some() {
-                busy = query.len() >= 2;
-                due = busy.then(|| Instant::now() + Duration::from_millis(350u64.saturating_sub(query.len() as u64 * 50).max(150)));
-                if !busy { hits.clear(); at = 0 }
-                draw(&hits, at, &query, busy);
+            if change {
+                turn += 1;
+                p.failed = None;
+                p.busy = p.query.len() >= 2;
+                due = p.busy.then(|| Instant::now() + Duration::from_millis(350u64.saturating_sub(p.query.len() as u64 * 50).max(150)));
+                if !p.busy { p.hits.clear(); p.at = 0 }
+                p.draw();
             }
             if due.is_some_and(|d| d <= Instant::now()) {
                 due = None;
-                let (tell, query) = (tell.clone(), query.clone());
-                s.spawn(move || tell.send(find(cx, &query, owner).0));
+                let (tell, query): (_, String) = (tell.clone(), p.query.iter().collect());
+                s.spawn(move || tell.send((turn, find(cx, &query, owner))));
             }
-            if let Ok(got) = told.try_recv() { hits = got; at = 0; busy = false; due = None; draw(&hits, at, &query, busy) }
+            if let Ok((of, got)) = told.try_recv() && of == turn {
+                match got { Ok((l, _)) => { p.hits = l; p.at = 0 } Err(e) => { p.failed = Some(ui::format_error(&search::failure(&e))); p.hits.clear() } }
+                p.busy = false;
+                p.draw();
+            }
         }
     });
     drop(keys);

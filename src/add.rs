@@ -35,6 +35,8 @@ pub struct Options {
     pub global: Option<bool>, pub yes: bool, pub list: bool, pub all: bool, pub agent: Option<Vec<String>>, pub skill: Option<Vec<String>>, pub exclude: Vec<String>,
     pub full_depth: Option<bool>, pub internal: Option<bool>, pub no_lock: bool, pub json: bool, pub quiet: bool, pub copy: bool, pub symlink: bool, pub subagent: Vec<String>,
     pub rename: Option<String>, pub bypass_audit: bool, pub audit: Option<bool>, pub gitignore: Option<bool>, pub no_telemetry: bool, pub no_config: bool,
+    /// Whether `yes` was the person's own word, when it isn't what `yes` says (`explicitYes`).
+    pub explicit_yes: Option<bool>,
 }
 
 /// `validateRename`.
@@ -50,7 +52,7 @@ pub fn parse(args: &[String]) -> (Vec<String>, Options, Vec<Error>) {
         global: p.either("global", "project"), yes: p.has("yes"), list: p.has("list"), all: p.has("all"), agent: p.list("agent"), skill: p.list("skill"),
         exclude: p.list("exclude").unwrap_or_default().iter().flat_map(|e| glob::split(e)).collect(), full_depth: p.either("full-depth", "no-full-depth"), internal: p.either("include-internal", "no-include-internal"),
         no_lock: p.has("no-lockfile"), json: p.has("json"), quiet: p.has("quiet"), copy: p.has("copy"), symlink: p.has("symlink"), subagent: p.list("subagent").unwrap_or_default(), rename: None,
-        bypass_audit: p.has("bypass-audit"), audit: p.either("audit", "bypass-audit"), gitignore, no_telemetry: p.has("no-telemetry"), no_config: p.has("no-config"),
+        bypass_audit: p.has("bypass-audit"), audit: p.either("audit", "bypass-audit"), gitignore, no_telemetry: p.has("no-telemetry"), no_config: p.has("no-config"), explicit_yes: None,
     };
     let excludes = p.list("exclude").is_some();
     let (rename, metadata) = (p.last("rename"), p.last("metadata"));
@@ -65,7 +67,9 @@ pub fn parse(args: &[String]) -> (Vec<String>, Options, Vec<Error>) {
 /// `runAdd`. The exit code is in the error when it isn't an ordinary one.
 pub fn run(cx: &Cx, source: Option<&str>, o: Options, cfg: &Config) -> R<()> {
     if o.quiet && !ui::quiet() { return ui::quietly(|| run(cx, source, o, cfg)) }
+    if !ui::in_flow() { return ui::flow(|| run(cx, source, o, cfg)) }
     let json = o.json;
+    let o = Options { explicit_yes: Some(o.explicit_yes.unwrap_or(o.yes)), ..o };
     let mut a = Add { cx, cfg, o, results: vec![], tip: false };
     ui::aside(json);
     let r = a.run(source);
@@ -75,7 +79,7 @@ pub fn run(cx: &Cx, source: Option<&str>, o: Options, cfg: &Config) -> R<()> {
 }
 
 /// A skill's name, description and the group it is shown in.
-fn listed(s: &Skill) -> Listed { Listed { label: s.display().into(), description: s.description.clone(), extra: None, plugin: s.plugin_name.clone() } }
+fn listed(s: &Skill) -> Listed { Listed { label: s.display().into(), description: s.description.clone(), extra: None, plugins: s.plugin_names.clone() } }
 fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
 /// `includesNamedInternalSkills`.
 pub fn names_internal(l: Option<&[String]>) -> bool { l.is_some_and(|l| !l.iter().any(|n| n == "*") && l.iter().any(|n| !glob::is_pattern(n))) }
@@ -174,14 +178,34 @@ impl Add<'_> {
         if let Some(l) = self.o.agent.clone().filter(|l| !l.iter().any(|a| a == "*")) && let Err(e) = targets::check(&l, cfg) { return Err(self.fail(e, false)) }
         let mut sp = if self.o.json { Spinner::silent() } else { Spinner::new() };
         let Err(e) = self.install(source, named, &mut sp) else { return Ok(()) };
+        let hint = self.ref_hint(&e, source);
         if e.exits().is_none() {
-            if from_clone(&e) { ui::error(pc::red("Failed to clone repository")); for l in ui::format_error(&e).split('\n') { ui::detail(pc::dim(l)) } } else { ui::error(ui::format_error(&e)) }
+            if from_clone(&e) {
+                ui::error(pc::red("Failed to clone repository"));
+                let said = ui::format_error(&e);
+                ui::detail(said.split('\n').chain(hint).map(|l| pc::dim(l)).collect::<Vec<_>>().join("\n"));
+            } else { ui::error(ui::format_error(&e)) }
             self.say_tip();
             ui::outro(pc::red("Installation failed"));
         }
-        let e = if e.exits().is_some() { e } else { let why = if from_clone(&e) { format!("Failed to clone repository\n{}", e.msg) } else { e.msg }; self.exit(1, Some(why)) };
+        let e = if e.exits().is_some() { e } else { let why = if from_clone(&e) { format!("Failed to clone repository\n{}{}", e.msg, hint.map_or(String::new(), |h| format!("\n{h}"))) } else { e.msg }; self.exit(1, Some(why)) };
         if e.exits() == Some(1) { sp.canceled() }
         Err(e)
+    }
+
+    /// What an address may have meant instead, when its repo has no such branch.
+    fn ref_hint(&self, e: &Error, source: &str) -> Option<&'static str> {
+        if e.code != "SKILLS_GIT_CLONE_FAILED" || !crate::git::missing_ref(&e.msg) { return None }
+        if parse::root_ref(source, &self.cx.env) { return Some("The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part.") }
+        parse::slash_in_ref(source, &self.cx.cwd, &self.cx.env).unwrap_or(false).then_some("Only the first path segment after /tree/ was treated as the Git ref. If the branch or tag name contains slashes, write each one as %2F, for example /tree/feature%2Flogin.")
+    }
+    /// Whether what is installed is locked.
+    fn locks(&self) -> bool { !self.o.no_lock && self.cfg.flag("lockfile") != Some(false) }
+    /// `checkInstallNames`: no two of the skills go in the same folder, nor over another one the lock knows.
+    fn names_free(&self, names: &[&str], global: bool) -> R<()> {
+        let lock = if !self.locks() { Json::Null } else if global { locks::read_global(self.cx)? } else { locks::read_local(&self.cx.cwd)? };
+        let known: Vec<&str> = lock.get("skills").and_then(Json::as_obj).map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+        place::check_names(names.iter().copied(), known)
     }
 
     fn install(&mut self, source: &str, mut named: Named, sp: &mut Spinner) -> R<()> {
@@ -205,7 +229,7 @@ impl Add<'_> {
         if let Some(s) = &src.skill { let l = self.o.skill.get_or_insert_default(); if !l.contains(s) { l.push(s.clone()) } }
         if src.kind == Kind::WellKnown {
             if json { return Err(self.exit(1, Some("--json is not yet supported for well-known skill sources.".into()))) }
-            if let Some(agents) = self.website(&src.url, sp, &named)? { self.offer_find_skills(&agents); return Ok(()) }
+            if let Some(agents) = self.website(&src.url, sp, &named)? { return self.offer_find_skills(&agents) }
             direct = true;
         }
         let internal = self.o.internal.unwrap_or(names_internal(self.o.skill.as_deref()) || cx.internal() || cfg.flag("includeInternal") == Some(true));
@@ -279,12 +303,11 @@ impl Add<'_> {
         let explicit = chosen.explicit();
         let to = targets::finalize(cx, chosen, &asks)?;
         if explicit { named = to.agents.iter().map(|a| a.id.to_string()).collect() }
-        let keep_lock = !self.o.no_lock && cfg.flag("lockfile") != Some(false);
-        if keep_lock && !to.global { locks::read_local(&cx.cwd)?; }
+        let keep_lock = self.locks();
+        self.names_free(&selected.iter().map(Skill::display).collect::<Vec<_>>(), to.global)?;
         let notice = if json { None } else { output::notice(cx, to.global, &selected.iter().map(|s| s.name.clone()).collect::<Vec<_>>()) };
-        let flag = if self.o.copy { Some(Mode::Copy) } else if self.o.symlink { Some(Mode::Symlink) } else { None };
-        let (mode, keep_mode) = targets::mode(cx, &to.targets, to.global, flag, cfg, self.o.yes)?;
-        let planned: Vec<Planned> = selected.iter().map(|s| Planned { name: s.name.clone(), plugin: s.plugin_name.clone(), extra: vec![] }).collect();
+        let (mode, keep_mode) = targets::mode(cx, &to.targets, to.global, self.mode_flag(), cfg, self.o.yes)?;
+        let planned: Vec<Planned> = selected.iter().map(|s| Planned { name: s.name.clone(), plugin: s.plugin(), extra: vec![] }).collect();
         let plan = output::plan(cx, &planned, &to.targets, mode, to.global, !self.o.yes, true);
         let private = info.as_ref().map(|i| i.private);
         let data = repo.as_ref().filter(|_| audits && private == Some(Some(false))).and_then(|r| audit::fetch(cx, r, &slugs));
@@ -295,13 +318,18 @@ impl Add<'_> {
             let l = audit::table(d, &selected.iter().map(|s| (s.source_name().to_string(), s.display().to_string())).collect::<Vec<_>>(), r);
             if !l.is_empty() { ui::loud_note(&l.join("\n"), "Security Risk Assessments") }
         }
-        targets::proceed(self.o.yes, !risky)?;
+        let critical: Vec<&Skill> = selected.iter().filter(|s| data.as_ref().is_some_and(|d| audit::any_critical(d, &[s.source_name().to_string()]))).collect();
+        if let (false, Some(r), false) = (critical.is_empty(), &repo, !self.o.yes && prompt::tty() || self.o.explicit_yes == Some(true)) {
+            let url = if let [one] = critical[..] { audit::skill_page(r, one.source_name()) } else { audit::page(r) };
+            let e = audit::blocked(&critical.iter().map(|s| s.display().to_string()).collect::<Vec<_>>(), &url);
+            return Err(self.fail(e, false));
+        }
+        targets::proceed(self.o.yes, !risky, &plan.question(risky))?;
 
         sp.start("Installing skills…");
         let has_root = |a: &Agent| named.iter().any(|n| n == a.id);
         let done = place::install(cx, &selected, &Placement { global: to.global, targets: to.targets.clone(), mode, creates_root: &has_root, skip: &|s, t| plan.blocks(&s.name, t) })?;
         sp.stop("Installation complete");
-        ui::info_line("");
         let landed: Vec<Skill> = selected.iter().filter(|s| done.iter().any(|r| r.ok() && r.skill == s.display())).cloned().collect();
         let hashes: Vec<(String, String)> = if json || !to.global { landed.iter().filter_map(|s| Some((s.name.clone(), record::hash(s, None).ok()?))).collect() } else { vec![] };
         let kept_mode = keep_mode.then_some("copy");
@@ -335,11 +363,11 @@ impl Add<'_> {
             return Ok(());
         }
         output::finish(cx, &done, &to.agents, to.global, &plan, notice);
-        self.offer_find_skills(&to.agents);
-        Ok(())
+        self.offer_find_skills(&to.agents)
     }
 
     fn asked(&self, named: &Named) -> Asked { Asked { agents: self.o.agent.clone().unwrap_or_default(), global: self.o.global, yes: self.o.yes, subagents: self.o.subagent.clone(), named: named.clone() } }
+    fn mode_flag(&self) -> Option<Mode> { if self.o.copy { Some(Mode::Copy) } else { self.o.symlink.then_some(Mode::Symlink) } }
     /// Whether `.gitignore` gets what is installed.
     fn ignores(&self) -> bool { self.o.gitignore.unwrap_or(self.cfg.text("gitignore") == Some("always")) }
 
@@ -378,12 +406,7 @@ impl Add<'_> {
             return Err(Error::exit(0));
         }
         sp.stop(format!("Found {} skill{}", pc::green(left.len().to_string()), if left.len() > 1 { "s" } else { "" }));
-        for (_, s) in &left {
-            ui::info(format!("Skill: {}", pc::cyan(&s.install_name)));
-            ui::message(pc::dim(&s.description));
-            if s.paths.len() > 1 { ui::message(pc::dim(format!("  Files: {}", s.paths.join(", ")))) }
-        }
-        let show = |s: &Site| Listed { label: s.install_name.clone(), description: s.description.clone(), extra: (s.paths.len() > 1).then(|| format!("Files: {}", s.paths.len())), plugin: None };
+        let show = |s: &Site| Listed { label: s.install_name.clone(), description: s.description.clone(), extra: (s.paths.len() > 1).then(|| format!("Files: {}", s.paths.len())), plugins: vec![] };
         if self.o.list { output::list(&left.iter().map(|(_, s)| show(s)).collect::<Vec<_>>(), "Run without --list to install"); return Err(Error::exit(0)) }
         let pack = wellknown::is_pack(url);
         if !asked.is_empty() {
@@ -410,12 +433,13 @@ impl Add<'_> {
         let renamed = found.skills.iter().any(|s| s.renamed_from.is_some());
 
         let asks = self.asked(named);
-        let chosen = targets::choose_agents(cx, &Config::default(), &asks, None, sp)?;
+        let chosen = targets::choose_agents(cx, self.cfg, &asks, None, sp)?;
+        if chosen.agents.is_empty() && self.o.subagent.is_empty() { return Err(fail(sp, no_agents(), "")) }
         let explicit = chosen.explicit();
         let to = targets::finalize(cx, chosen, &asks)?;
-        if !to.global { locks::read_local(&cx.cwd)?; }
+        self.names_free(&found.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), to.global)?;
         let notice = output::notice(cx, to.global, &sites.iter().flat_map(|s| [s.name.clone(), self.o.rename.clone().unwrap_or_else(|| s.install_name.clone())]).collect::<Vec<_>>());
-        let (mode, keep_mode) = targets::mode(cx, &to.targets, to.global, self.o.copy.then_some(Mode::Copy), &Config::default(), yes)?;
+        let (mode, keep_mode) = targets::mode(cx, &to.targets, to.global, self.mode_flag(), self.cfg, yes)?;
         let planned: Vec<Planned> = found.skills.iter().zip(&sites).map(|(k, s)| {
             let mut extra = Vec::new();
             if let Some(p) = Pinned::of(s).filter(|_| pack) { extra.push(format!("  {} {}", pc::dim("source:"), p.repo)) }
@@ -423,7 +447,7 @@ impl Add<'_> {
             Planned { name: k.name.clone(), plugin: None, extra }
         }).collect();
         let plan = output::plan(cx, &planned, &to.targets, mode, to.global, !yes, false);
-        targets::proceed(yes, true)?;
+        targets::proceed(yes, true, &plan.question(false))?;
         let has_root = |a: &Agent| explicit || named.iter().any(|n| n == a.id);
         if pack && !renamed {
             let placement = Placement { global: to.global, targets: to.targets.clone(), mode, creates_root: &has_root, skip: &place::no_skip };
@@ -448,11 +472,11 @@ impl Add<'_> {
         let kept = keep_mode.then_some("copy");
         let landed: Vec<Skill> = found.skills.iter().filter(|s| done.iter().any(|r| r.ok() && r.skill == s.name)).cloned().collect();
         if !landed.is_empty() {
-            if to.global { record::global(cx, &src, &found, &landed, kept, true) } else {
+            if !self.locks() {} else if to.global { record::global(cx, &src, &found, &landed, kept, true) } else {
                 let wrote: Vec<place::Placed> = done.iter().filter(|r| r.ok() && (!r.skipped || r.canonical.is_some())).cloned().collect();
                 record::project_or_say(cx, &src, &found, &record::installed(&found.skills, &wrote)?, Extra { via: None, mode: kept });
-                if self.ignores() { output::ignore(cx, &done) }
             }
+            if self.ignores() && !to.global { output::ignore(cx, &done) }
         }
         output::finish(cx, &done, &to.agents, to.global, &plan, notice);
         Ok(Some(to.agents))
@@ -487,28 +511,29 @@ impl Add<'_> {
     }
 
     /// `promptForFindSkills`: asked once.
-    fn offer_find_skills(&self, agents: &[&'static Agent]) {
+    fn offer_find_skills(&self, agents: &[&'static Agent]) -> R<()> {
         const ASKED: &str = "findSkillsPrompt";
         let cx = self.cx;
-        if !prompt::tty() || self.o.yes || locks::dismissed(cx, ASKED).unwrap_or(true) { return }
+        if !prompt::tty() || self.o.yes || locks::dismissed(cx, ASKED).unwrap_or(true) { return Ok(()) }
         let universal = agents::find("universal").expect("in the table");
-        if std::iter::once(&universal).chain(agents).any(|a| place::Target::from(*a).installed(cx, true, "find-skills")) { let _ = locks::dismiss(cx, ASKED); return }
+        if std::iter::once(&universal).chain(agents).any(|a| place::Target::from(*a).installed(cx, true, "find-skills")) { let _ = locks::dismiss(cx, ASKED); return Ok(()) }
         ui::info_line("");
         ui::message(pc::dim("One-time prompt - you won't be asked again if you dismiss."));
         let yes = prompt::confirm(&format!("Install the {} skill? It helps your agent discover and suggest skills.", pc::cyan("find-skills")), true);
-        if locks::dismiss(cx, ASKED).is_err() { return }
+        if locks::dismiss(cx, ASKED).is_err() { return Ok(()) }
         match yes {
             None => {}
             Some(false) => ui::message(pc::dim("You can install it later with: skills add vercel-labs/skills@find-skills")),
             Some(true) => {
                 let to: Vec<String> = agents.iter().filter(|a| a.id != "replit").map(|a| a.id.to_string()).collect();
-                if to.is_empty() { return }
+                if to.is_empty() { return Ok(()) }
                 ui::info_line("");
                 ui::step("Installing find-skills skill…");
-                let o = Options { skill: Some(vec!["find-skills".into()]), global: Some(true), yes: true, agent: Some(to), ..Options::default() };
-                let _ = run(cx, Some("vercel-labs/skills"), o, &Config::default());
+                let o = Options { skill: Some(vec!["find-skills".into()]), global: Some(true), yes: true, explicit_yes: Some(false), bypass_audit: self.o.bypass_audit, agent: Some(to), ..Options::default() };
+                run(cx, Some("vercel-labs/skills"), o, &Config::default())?;
             }
         }
+        Ok(())
     }
 }
 
@@ -516,13 +541,13 @@ impl Add<'_> {
 pub fn detected(name: &str, doing: &str) { ui::info(format!("{} Agent detected — {doing} non-interactively", pc::bg_cyan(pc::black(pc::bold(format!(" {name} ")))))) }
 fn too_many(n: usize) -> Error { coded!(SKILLS_RENAME_MULTIPLE_SKILLS, "--rename installs one skill under a new name, but {n} skills were selected.").fix("Pick one skill with --skill <name> or <source>@<skill>.") }
 
-fn ask_skills(mut l: Vec<Skill>) -> R<Vec<Skill>> {
-    let plugin = |s: &Skill| s.plugin_name.clone().unwrap_or_default();
-    l.sort_by(|a, b| plugin(a).is_empty().cmp(&plugin(b).is_empty()).then_with(|| js::locale_order(&plugin(a), &plugin(b))).then_with(|| js::locale_order(a.display(), b.display())));
-    let groups = l.iter().any(|s| !plugin(s).is_empty());
-    let items = l.iter().map(|s| Item { detail: Some(s.description.clone()), group: groups.then(|| if plugin(s).is_empty() { "Other".into() } else { output::title(&plugin(s)) }), ..Item::of(s.display(), "[object Object]") }).collect();
-    let message = if groups { format!("Select skills to install {}", pc::dim("(space to toggle)")) } else { "Select skills to install".into() };
-    let on = prompt::search(Search { message, items, required: true, max_visible: 20, detail: true, summary: false, groups, select_all: true, ..Search::default() }).ok_or_else(cancelled)?;
+/// A skill in several plugins is under each of them.
+fn ask_skills(l: Vec<Skill>) -> R<Vec<Skill>> {
+    let mut rows: Vec<(usize, &str)> = l.iter().enumerate().flat_map(|(i, s)| if s.plugin_names.is_empty() { vec![(i, "")] } else { s.plugin_names.iter().map(|p| (i, p.as_str())).collect() }).collect();
+    rows.sort_by(|a, b| a.1.is_empty().cmp(&b.1.is_empty()).then_with(|| js::locale_order(a.1, b.1)).then_with(|| js::locale_order(l[a.0].display(), l[b.0].display())));
+    let groups = rows.iter().any(|r| !r.1.is_empty());
+    let items = rows.iter().map(|(i, p)| Item { detail: Some(l[*i].description.clone()), group: groups.then(|| if p.is_empty() { "Other".into() } else { output::title(p) }), ..Item::of(l[*i].display(), "[object Object]") }).collect();
+    let on = prompt::search(Search { message: "Select skills to install".into(), items, same: rows.iter().map(|r| r.0).collect(), required: true, max_visible: 20, detail: true, summary: false, groups, select_all: true, ..Search::default() }).ok_or_else(cancelled)?;
     Ok(on.into_iter().map(|i| l[i].clone()).collect())
 }
 

@@ -1,4 +1,4 @@
-//! The agents skills@1.11.0 knows (`AGENT_SPECS` in its discovery chunk), in
+//! The agents skills@1.12.2 knows (`AGENT_SPECS` in its discovery chunk), in
 //! its order: where each keeps skills in a project and for the user, and how
 //! it is detected. Order matters: targets and their folders follow it.
 
@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use crate::join;
 use crate::cx::Cx;
+use crate::path::resolve;
 use crate::fs::R;
 
 impl Cx {
@@ -15,6 +16,29 @@ impl Cx {
     fn reasonix_home(&self) -> String {
         if let Some(v) = self.var("REASONIX_HOME") { return v }
         if cfg!(windows) { join!(self.var("APPDATA").unwrap_or_else(|| join!(self.home, "AppData", "Roaming")), "reasonix") } else { join!(self.home, ".reasonix") }
+    }
+    /// `expandHomePrefix`: `~` at the start as the home folder.
+    fn from_home(v: &str, home: &str) -> String {
+        if v == "~" { return home.into() }
+        match v.strip_prefix("~/").or_else(|| v.strip_prefix("~\\")) { Some(rest) => join!(home, rest.replace('\\', "/")), None => v.into() }
+    }
+    fn qwen_home(&self) -> String { self.env.some("QWEN_HOME").map_or_else(|| join!(self.home, ".qwen"), |v| resolve(&[&Self::from_home(v, &self.home)])) }
+    /// `getHermesHome`: the variables in HERMES_HOME filled in, those that are set.
+    fn hermes_home(&self) -> String {
+        if let Some(v) = self.var("HERMES_HOME") {
+            let fill = |c: &regex::Captures| self.env.get(c.get(1).or(c.get(2)).map_or("", |m| m.as_str())).unwrap_or(&c[0]).to_string();
+            let mut v = crate::re!(r"\$(?:\{([^}]+)\}|([A-Za-z0-9_]+))").replace_all(&v, fill).into_owned();
+            if cfg!(windows) { v = crate::re!(r"%([^%]+)%()").replace_all(&v, fill).into_owned() }
+            return Self::from_home(&v, &self.home);
+        }
+        let suffix = self.env.get("HERMES_DATA_DIR_SUFFIX").unwrap_or("");
+        if cfg!(windows) { join!(self.var("LOCALAPPDATA").unwrap_or_else(|| join!(self.home, "AppData", "Local")), format!("hermes{suffix}")) } else { join!(self.home, format!(".hermes{suffix}")) }
+    }
+    /// The folder of `getOpenClawGlobalSkillsDir`.
+    fn openclaw_home(&self) -> String {
+        let home = self.var("OPENCLAW_HOME").filter(|v| v != "undefined" && v != "null").map_or_else(|| self.home.clone(), |v| resolve(&[&Self::from_home(&v, &self.home)]));
+        if let Some(v) = self.var("OPENCLAW_STATE_DIR") { return resolve(&[&Self::from_home(&v, &home)]) }
+        join!(home, [".openclaw", ".clawdbot", ".moltbot"].into_iter().find(|d| exists(&join!(home, d))).unwrap_or(".openclaw"))
     }
     fn at_home(&self, rel: &str) -> bool { exists(&join!(self.home, rel)) }
     fn at_cwd(&self, rel: &str) -> bool { exists(&join!(self.cwd, rel)) }
@@ -27,8 +51,8 @@ pub enum Global {
     Config(&'static str),
     /// `$VAR` (else `~/.<dir>`), then `skills`.
     EnvHome(&'static str, &'static str),
-    Reasonix,
-    OpenClaw,
+    /// The folder an agent's own variables say, then `skills`.
+    Own(fn(&Cx) -> String),
     /// No global folder.
     None,
 }
@@ -43,6 +67,9 @@ pub struct Agent {
     universal_list: bool,
     /// `showInUniversalPrompt` (default true).
     universal_prompt: bool,
+    /// Where it kept skills before (`legacySkillsDirs`, `legacyGlobalSkillsDirs`): still looked in, and moved by `migrate`.
+    legacy: &'static [&'static str],
+    legacy_global: Vec<Global>,
     /// The program `use --agent` starts.
     pub use_command: Option<&'static str>,
     /// `globalReadsCanonical` (default true).
@@ -69,36 +96,42 @@ impl Agent {
     pub fn universal(&self) -> bool { self.project == ".agents/skills" }
     /// `getUniversalAgents` membership, then `readsCanonicalGlobally`.
     pub fn in_universal_list(&self) -> bool { self.universal() && self.universal_list }
-    pub fn reads_canonical_globally(&self) -> bool { self.universal() && self.reads_canonical }
-    pub fn global_dir(&self, cx: &Cx) -> Option<String> {
-        Some(match self.global {
+    pub fn reads_canonical_globally(&self) -> bool { self.reads_canonical && self.has_global() && (self.universal() || matches!(self.global, Global::Home(SHARED))) }
+    pub fn global_dir(&self, cx: &Cx) -> Option<String> { self.global.at(cx) }
+}
+impl Global {
+    fn at(&self, cx: &Cx) -> Option<String> {
+        Some(match self {
             Global::Home(rel) => join!(cx.home, rel),
             Global::Config(rel) => join!(cx.config_home, rel),
             Global::EnvHome(var, dir) => join!(cx.env_home(var, dir), "skills"),
-            Global::Reasonix => join!(cx.reasonix_home(), "skills"),
-            Global::OpenClaw => {
-                let pick = [".openclaw", ".clawdbot", ".moltbot"].into_iter().find(|d| cx.at_home(d)).unwrap_or(".openclaw");
-                join!(cx.home, pick, "skills")
-            }
+            Global::Own(dir) => join!(dir(cx), "skills"),
             Global::None => return None,
         })
     }
 }
 
-const fn agent(id: &'static str, name: &'static str, project: &'static str, global: Global, detect: fn(&Cx) -> bool) -> Agent {
-    Agent { id, name, project, global, detect, universal_list: true, universal_prompt: true, use_command: None, reads_canonical: true, create_project_dir: false, eve: false, detect_project: None }
+/// The folder agents share, in a project and at home.
+const SHARED: &str = ".agents/skills";
+fn agent(id: &'static str, name: &'static str, project: &'static str, global: Global, detect: fn(&Cx) -> bool) -> Agent {
+    Agent { id, name, project, global, detect, legacy: &[], legacy_global: vec![], universal_list: true, universal_prompt: true, use_command: None, reads_canonical: true, create_project_dir: false, eve: false, detect_project: None }
 }
+
+/// One that reads the shared folders, and is listed among those that do.
+fn shared(id: &'static str, name: &'static str, legacy: &'static [&'static str], legacy_global: Vec<Global>, detect: fn(&Cx) -> bool) -> Agent { Agent { legacy, legacy_global, ..agent(id, name, SHARED, Global::Home(SHARED), detect) } }
+/// One that does too, and isn't listed.
+fn moved(id: &'static str, name: &'static str, legacy: &'static [&'static str], legacy_global: Vec<Global>, detect: fn(&Cx) -> bool) -> Agent { Agent { universal_prompt: false, ..shared(id, name, legacy, legacy_global, detect) } }
 
 /// A detection that is one path under HOME, as the tool's string `detect`.
 macro_rules! home { ($rel:literal) => { |c: &Cx| c.at_home($rel) } }
 
 fn astrbot_project(cwd: &str) -> bool { exists(&join!(cwd, "astrbot")) || exists(&join!(cwd, "data", "plugins")) }
-fn eve(c: &Cx) -> bool {
-    let dep = || std::fs::read_to_string(join!(c.cwd, "package.json")).ok().and_then(|t| crate::json::parse(&t)).is_some_and(|j| {
+fn eve_project(cwd: &str) -> bool {
+    let dep = || std::fs::read_to_string(join!(cwd, "package.json")).ok().and_then(|t| crate::json::parse(&t)).is_some_and(|j| {
         let has = |k: &str| j.get(k).and_then(|d| d.get("eve")).is_some_and(crate::json::Json::truthy);
         has("dependencies") || has("devDependencies")
     });
-    c.at_cwd("agent") && dep()
+    exists(&join!(cwd, "agent")) && dep()
 }
 fn zed(c: &Cx) -> bool {
     let var = |k: &str| c.var(k);
@@ -111,84 +144,83 @@ fn table() -> Vec<Agent> {
     use Global::*;
     vec![
         agent("aider-desk", "AiderDesk", ".aider-desk/skills", Home(".aider-desk/skills"), home!(".aider-desk")),
-        agent("amp", "Amp", ".agents/skills", Config("agents/skills"), |c| exists(&join!(c.config_home, "amp"))),
-        Agent { universal_prompt: false, reads_canonical: false, ..agent("antigravity", "Antigravity", ".agents/skills", Home(".gemini/config/skills"), |c| [".gemini/antigravity", ".gemini/antigravity-ide", ".gemini/config/skills", ".gemini/config/config.json"].iter().any(|p| c.at_home(p))) },
-        Agent { universal_prompt: false, reads_canonical: false, ..agent("antigravity-cli", "Antigravity CLI", ".agents/skills", Home(".gemini/config/skills"), home!(".gemini/antigravity-cli")) },
+        shared("amp", "Amp", &[], vec![Config("agents/skills")], |c| exists(&join!(c.config_home, "amp"))),
+        Agent { universal_prompt: false, reads_canonical: false, ..agent("antigravity", "Antigravity", SHARED, Home(".gemini/config/skills"), |c| [".gemini/antigravity", ".gemini/antigravity-ide", ".gemini/config/skills", ".gemini/config/config.json"].iter().any(|p| c.at_home(p))) },
+        moved("antigravity-cli", "Antigravity CLI", &[], vec![Home(".gemini/config/skills")], home!(".gemini/antigravity-cli")),
         Agent { detect_project: Some(astrbot_project), ..agent("astrbot", "AstrBot", "data/skills", Home(".astrbot/data/skills"), |c| c.at_home(".astrbot") || c.var("ASTRBOT_ROOT").is_some() || astrbot_project(&c.cwd)) },
-        agent("autohand-code", "Autohand Code CLI", ".autohand/skills", EnvHome("AUTOHAND_HOME", ".autohand"), |c| exists(&c.env_home("AUTOHAND_HOME", ".autohand"))),
-        agent("augment", "Augment", ".augment/skills", Home(".augment/skills"), home!(".augment")),
+        moved("autohand-code", "Autohand Code CLI", &[".autohand/skills"], vec![EnvHome("AUTOHAND_HOME", ".autohand")], |c| exists(&c.env_home("AUTOHAND_HOME", ".autohand"))),
+        moved("augment", "Augment", &[".augment/skills"], vec![Home(".augment/skills")], home!(".augment")),
         agent("bob", "IBM Bob", ".bob/skills", Home(".bob/skills"), home!(".bob")),
         Agent { use_command: Some("claude"), create_project_dir: true, ..agent("claude-code", "Claude Code", ".claude/skills", EnvHome("CLAUDE_CONFIG_DIR", ".claude"), |c| exists(&c.env_home("CLAUDE_CONFIG_DIR", ".claude"))) },
-        agent("openclaw", "OpenClaw", "skills", OpenClaw, |c| c.at_home(".openclaw") || c.at_home(".clawdbot") || c.at_home(".moltbot")),
-        agent("cline", "Cline", ".agents/skills", Home(".agents/skills"), home!(".cline")),
+        Agent { universal_prompt: false, reads_canonical: false, ..agent("openclaw", "OpenClaw", SHARED, Own(Cx::openclaw_home), |c| exists(&c.openclaw_home())) },
+        shared("cline", "Cline", &[".cline/skills"], vec![Home(".cline/skills")], home!(".cline")),
         agent("codearts-agent", "CodeArts Agent", ".codeartsdoer/skills", Home(".codeartsdoer/skills"), home!(".codeartsdoer")),
         agent("codebuddy", "CodeBuddy", ".codebuddy/skills", Home(".codebuddy/skills"), |c| c.at_cwd(".codebuddy") || c.at_home(".codebuddy")),
         agent("codemaker", "Codemaker", ".codemaker/skills", Home(".codemaker/skills"), home!(".codemaker")),
-        agent("codestudio", "Code Studio", ".codestudio/skills", Home(".codestudio/skills"), home!(".codestudio")),
-        Agent { use_command: Some("codex"), ..agent("codex", "Codex", ".agents/skills", Home(".agents/skills"), |c| exists(&c.env_home("CODEX_HOME", ".codex")) || exists("/etc/codex")) },
-        agent("command-code", "Command Code", ".commandcode/skills", Home(".commandcode/skills"), home!(".commandcode")),
+        moved("codestudio", "Code Studio", &[".codestudio/skills"], vec![Home(".codestudio/skills")], home!(".codestudio")),
+        Agent { use_command: Some("codex"), ..shared("codex", "Codex", &[".codex/skills"], vec![EnvHome("CODEX_HOME", ".codex")], |c| exists(&c.env_home("CODEX_HOME", ".codex")) || exists("/etc/codex")) },
+        moved("command-code", "Command Code", &[".commandcode/skills"], vec![Home(".commandcode/skills")], home!(".commandcode")),
         agent("continue", "Continue", ".continue/skills", Home(".continue/skills"), |c| c.at_cwd(".continue") || c.at_home(".continue")),
-        agent("cortex", "Cortex Code", ".cortex/skills", Home(".snowflake/cortex/skills"), home!(".snowflake/cortex")),
-        agent("crush", "Crush", ".crush/skills", Home(".config/crush/skills"), home!(".config/crush")),
-        agent("cursor", "Cursor", ".agents/skills", Home(".cursor/skills"), home!(".cursor")),
-        Agent { universal_prompt: false, ..agent("deepagents", "Deep Agents", ".agents/skills", Home(".deepagents/agent/skills"), home!(".deepagents")) },
-        agent("devin", "Devin for Terminal", ".devin/skills", Config("devin/skills"), |c| exists(&join!(c.config_home, "devin"))),
-        Agent { universal_prompt: false, ..agent("dexto", "Dexto", ".agents/skills", Home(".agents/skills"), home!(".dexto")) },
-        agent("droid", "Droid", ".agents/skills", Home(".factory/skills"), home!(".factory")),
-        Agent { eve: true, ..agent("eve", "Eve", "agent/skills", None, eve) },
-        Agent { universal_prompt: false, ..agent("firebender", "Firebender", ".agents/skills", Home(".firebender/skills"), home!(".firebender")) },
-        agent("forgecode", "ForgeCode", ".forge/skills", Home(".forge/skills"), home!(".forge")),
-        agent("fx", "fx", ".agents/skills", Home(".agents/skills"), home!(".fx")),
-        agent("gemini-cli", "Gemini CLI", ".agents/skills", Home(".gemini/skills"), home!(".gemini")),
-        agent("github-copilot", "GitHub Copilot", ".agents/skills", Home(".copilot/skills"), home!(".copilot")),
-        agent("goose", "Goose", ".agents/skills", Config("goose/skills"), |c| exists(&join!(c.config_home, "goose"))),
-        agent("grok", "Grok Build", ".grok/skills", EnvHome("GROK_HOME", ".grok"), |c| exists(&c.env_home("GROK_HOME", ".grok"))),
-        agent("hermes-agent", "Hermes Agent", ".hermes/skills", EnvHome("HERMES_HOME", ".hermes"), |c| exists(&c.env_home("HERMES_HOME", ".hermes"))),
+        Agent { universal_prompt: false, reads_canonical: false, legacy: &[".cortex/skills"], ..agent("cortex", "Cortex Code", SHARED, Home(".snowflake/cortex/skills"), home!(".snowflake/cortex")) },
+        moved("crush", "Crush", &[".crush/skills"], vec![Home(".config/crush/skills")], home!(".config/crush")),
+        shared("cursor", "Cursor", &[], vec![Home(".cursor/skills")], home!(".cursor")),
+        moved("deepagents", "Deep Agents", &[], vec![Home(".deepagents/agent/skills")], home!(".deepagents")),
+        moved("devin", "Devin for Terminal", &[".devin/skills"], vec![Config("devin/skills")], |c| exists(&join!(c.config_home, "devin"))),
+        moved("dexto", "Dexto", &[], vec![], home!(".dexto")),
+        shared("droid", "Droid", &[".factory/skills"], vec![Home(".factory/skills")], home!(".factory")),
+        Agent { eve: true, detect_project: Some(eve_project), ..agent("eve", "Eve", "agent/skills", None, |c| eve_project(&c.cwd)) },
+        moved("firebender", "Firebender", &[], vec![Home(".firebender/skills")], home!(".firebender")),
+        Agent { legacy_global: vec![Home(".forge/skills")], ..agent("forgecode", "ForgeCode", ".forge/skills", Home(SHARED), home!(".forge")) },
+        shared("fx", "fx", &[], vec![], home!(".fx")),
+        shared("gemini-cli", "Gemini CLI", &[], vec![Home(".gemini/skills")], home!(".gemini")),
+        shared("github-copilot", "GitHub Copilot", &[".github/skills"], vec![Home(".copilot/skills")], home!(".copilot")),
+        shared("goose", "Goose", &[".goose/skills"], vec![Config("goose/skills")], |c| exists(&join!(c.config_home, "goose"))),
+        moved("grok", "Grok Build", &[".grok/skills"], vec![EnvHome("GROK_HOME", ".grok")], |c| exists(&c.env_home("GROK_HOME", ".grok"))),
+        Agent { universal_prompt: false, reads_canonical: false, legacy: &[".hermes/skills"], ..agent("hermes-agent", "Hermes Agent", SHARED, Own(Cx::hermes_home), |c| exists(&c.hermes_home())) },
         agent("inference-sh", "inference.sh", ".inferencesh/skills", Home(".inferencesh/skills"), home!(".inferencesh")),
-        agent("jazz", "Jazz", ".jazz/skills", Home(".jazz/skills"), |c| c.at_home(".jazz") || c.at_cwd(".jazz")),
-        agent("junie", "Junie", ".junie/skills", Home(".junie/skills"), home!(".junie")),
-        agent("iflow-cli", "iFlow CLI", ".iflow/skills", Home(".iflow/skills"), home!(".iflow")),
-        agent("kilo", "Kilo Code", ".agents/skills", Home(".kilo/skills"), |c| c.at_home(".kilo") || c.at_home(".kilocode")),
-        agent("kimchi", "Kimchi", ".kimchi/skills", Home(".config/kimchi/harness/skills"), home!(".config/kimchi")),
-        agent("kimi-code-cli", "Kimi Code CLI", ".agents/skills", Home(".agents/skills"), |c| c.at_home(".kimi-code") || c.at_home(".kimi")),
-        agent("kiro-cli", "Kiro CLI", ".kiro/skills", Home(".kiro/skills"), home!(".kiro")),
+        Agent { legacy_global: vec![Home(".jazz/skills")], ..agent("jazz", "Jazz", ".jazz/skills", Home(SHARED), |c| c.at_home(".jazz") || c.at_cwd(".jazz")) },
+        moved("junie", "Junie", &[".junie/skills"], vec![Home(".junie/skills")], home!(".junie")),
+        shared("kilo", "Kilo Code", &[".kilo/skills", ".kilocode/skills"], vec![Home(".kilo/skills"), Home(".kilocode/skills")], |c| c.at_home(".kilo") || c.at_home(".kilocode")),
+        moved("kimchi", "Kimchi", &[".kimchi/skills"], vec![Home(".config/kimchi/harness/skills")], home!(".config/kimchi")),
+        shared("kimi-code-cli", "Kimi Code CLI", &[], vec![], |c| c.at_home(".kimi-code") || c.at_home(".kimi")),
+        moved("kiro-cli", "Kiro CLI", &[".kiro/skills"], vec![Home(".kiro/skills")], home!(".kiro")),
         agent("kode", "Kode", ".kode/skills", Home(".kode/skills"), home!(".kode")),
         agent("lingma", "Lingma", ".lingma/skills", Home(".lingma/skills"), home!(".lingma")),
-        Agent { universal_prompt: false, ..agent("loaf", "Loaf", ".agents/skills", Home(".agents/skills"), home!(".loaf")) },
-        agent("mcpjam", "MCPJam", ".mcpjam/skills", Home(".mcpjam/skills"), home!(".mcpjam")),
-        agent("minimax-code", "MiniMax Code", ".minimax/skills", Home(".minimax/skills"), |c| c.at_home(".minimax") || exists("/Applications/MiniMax Code.app")),
-        agent("mistral-vibe", "Mistral Vibe", ".vibe/skills", EnvHome("VIBE_HOME", ".vibe"), |c| exists(&c.env_home("VIBE_HOME", ".vibe"))),
+        moved("loaf", "Loaf", &[], vec![], home!(".loaf")),
+        moved("mcpjam", "MCPJam", &[".mcpjam/skills"], vec![Home(".mcpjam/skills")], home!(".mcpjam")),
+        moved("minimax-code", "MiniMax Code", &[".minimax/skills"], vec![Home(".minimax/skills")], |c| c.at_home(".minimax") || exists("/Applications/MiniMax Code.app")),
+        moved("mistral-vibe", "Mistral Vibe", &[".vibe/skills"], vec![EnvHome("VIBE_HOME", ".vibe")], |c| exists(&c.env_home("VIBE_HOME", ".vibe"))),
         agent("moxby", "Moxby", ".moxby/skills", Home(".moxby/skills"), home!(".moxby")),
-        agent("mux", "Mux", ".mux/skills", Home(".mux/skills"), home!(".mux")),
-        agent("opencode", "OpenCode", ".agents/skills", Config("opencode/skills"), |c| exists(&join!(c.config_home, "opencode"))),
-        agent("openhands", "OpenHands", ".openhands/skills", Home(".openhands/skills"), home!(".openhands")),
-        agent("ona", "Ona", ".ona/skills", Home(".ona/skills"), home!(".ona")),
-        agent("pi", "Pi", ".agents/skills", Home(".agents/skills"), home!(".pi/agent")),
-        agent("posit-assistant", "Posit Assistant", ".posit/assistant/skills", Home(".posit/assistant/skills"), |c| c.at_home(".posit/assistant") || c.at_home(".positai")),
-        agent("qoder", "Qoder", ".qoder/skills", Home(".qoder/skills"), home!(".qoder")),
-        agent("qoder-cn", "Qoder CN", ".qoder/skills", Home(".qoder-cn/skills"), home!(".qoder-cn")),
-        agent("qwen-code", "Qwen Code", ".qwen/skills", Home(".qwen/skills"), home!(".qwen")),
-        Agent { universal_list: false, ..agent("replit", "Replit", ".agents/skills", Config("agents/skills"), |c| c.at_cwd(".replit")) },
-        agent("reasonix", "Reasonix", ".reasonix/skills", Reasonix, |c| exists(&c.reasonix_home())),
-        agent("rovodev", "Rovo Dev", ".rovodev/skills", Home(".rovodev/skills"), home!(".rovodev")),
-        agent("roo", "Roo Code", ".roo/skills", Home(".roo/skills"), home!(".roo")),
-        Agent { use_command: Some("sarvam-code"), universal_prompt: false, ..agent("sarvam-code", "Sarvam Code", ".agents/skills", Home(".agents/skills"), |c| exists(&c.env_home("SARVAM_HOME", ".sarvam"))) },
-        agent("tabnine-cli", "Tabnine CLI", ".tabnine/agent/skills", Home(".tabnine/agent/skills"), home!(".tabnine")),
+        moved("mux", "Mux", &[".mux/skills"], vec![Home(".mux/skills")], home!(".mux")),
+        shared("opencode", "OpenCode", &[".opencode/skills"], vec![Config("opencode/skills")], |c| exists(&join!(c.config_home, "opencode"))),
+        moved("openhands", "OpenHands", &[".openhands/skills"], vec![Home(".openhands/skills")], home!(".openhands")),
+        Agent { universal_prompt: false, reads_canonical: false, legacy: &[".ona/skills"], ..agent("ona", "Ona", SHARED, Home(".ona/skills"), home!(".ona")) },
+        shared("pi", "Pi", &[".pi/skills"], vec![Home(".pi/agent/skills")], home!(".pi/agent")),
+        moved("posit-assistant", "Posit Assistant", &[".posit/assistant/skills"], vec![Home(".posit/assistant/skills")], |c| c.at_home(".posit/assistant") || c.at_home(".positai")),
+        moved("qoder", "Qoder", &[".qoder/skills"], vec![Home(".qoder/skills")], home!(".qoder")),
+        moved("qoder-cn", "Qoder CN", &[".qoder/skills"], vec![Home(".qoder-cn/skills")], home!(".qoder-cn")),
+        moved("qwen-code", "Qwen Code", &[".qwen/skills"], vec![Own(Cx::qwen_home)], |c| exists(&c.qwen_home())),
+        Agent { universal_prompt: false, universal_list: false, legacy_global: vec![Config("agents/skills")], ..agent("replit", "Replit", SHARED, None, |c| c.at_cwd(".replit")) },
+        moved("reasonix", "Reasonix", &[".reasonix/skills"], vec![Own(Cx::reasonix_home)], |c| exists(&c.reasonix_home())),
+        moved("rovodev", "Rovo Dev", &[".rovodev/skills"], vec![Home(".rovodev/skills")], |c| c.at_home(".rovo") || c.at_home(".rovodev")),
+        moved("roo", "Roo Code", &[".roo/skills"], vec![Home(".roo/skills")], home!(".roo")),
+        Agent { use_command: Some("sarvam-code"), ..moved("sarvam-code", "Sarvam Code", &[], vec![], |c| exists(&c.env_home("SARVAM_HOME", ".sarvam"))) },
+        moved("tabnine-cli", "Tabnine CLI", &[".tabnine/agent/skills"], vec![Home(".tabnine/agent/skills")], home!(".tabnine")),
         agent("terramind", "Terramind", ".terramind/skills", Home(".terramind/skills"), home!(".terramind")),
         agent("tinycloud", "Tinycloud", ".tinycloud/skills", Home(".tinycloud/skills"), home!(".tinycloud")),
         agent("trae", "Trae", ".trae/skills", Home(".trae/skills"), home!(".trae")),
         agent("trae-cn", "Trae CN", ".trae/skills", Home(".trae-cn/skills"), home!(".trae-cn")),
-        agent("warp", "Warp", ".agents/skills", Home(".agents/skills"), home!(".warp")),
-        agent("windsurf", "Windsurf", ".windsurf/skills", Home(".codeium/windsurf/skills"), home!(".codeium/windsurf")),
-        agent("zed", "Zed", ".agents/skills", Home(".agents/skills"), zed),
-        agent("zcode", "ZCode", ".zcode/skills", Home(".zcode/skills"), |c| c.at_home(".zcode") || exists("/Applications/ZCode.app")),
-        agent("zencoder", "Zencoder", ".agents/skills", Home(".agents/skills"), home!(".zencoder")),
-        agent("zenflow", "Zenflow", ".zencoder/skills", Home(".zencoder/skills"), home!(".zencoder")),
+        shared("warp", "Warp", &[], vec![], home!(".warp")),
+        moved("windsurf", "Windsurf", &[".windsurf/skills"], vec![Home(".codeium/windsurf/skills")], home!(".codeium/windsurf")),
+        shared("zed", "Zed", &[], vec![], zed),
+        moved("zcode", "ZCode", &[".zcode/skills"], vec![Home(".zcode/skills")], |c| c.at_home(".zcode") || exists("/Applications/ZCode.app")),
+        shared("zencoder", "Zencoder", &[".zencoder/skills"], vec![Home(".zencoder/skills")], home!(".zencoder")),
+        moved("zenflow", "Zenflow", &[".zencoder/skills"], vec![Home(".zencoder/skills")], home!(".zencoder")),
         agent("neovate", "Neovate", ".neovate/skills", Home(".neovate/skills"), home!(".neovate")),
-        agent("pochi", "Pochi", ".pochi/skills", Home(".pochi/skills"), home!(".pochi")),
-        Agent { universal_prompt: false, ..agent("promptscript", "PromptScript", ".agents/skills", None, |c| c.at_cwd(".promptscript") || c.at_cwd("promptscript.yaml")) },
+        moved("pochi", "Pochi", &[".pochi/skills"], vec![Home(".pochi/skills")], home!(".pochi")),
+        Agent { universal_prompt: false, ..agent("promptscript", "PromptScript", SHARED, None, |c| c.at_cwd(".promptscript") || c.at_cwd("promptscript.yaml")) },
         agent("adal", "AdaL", ".adal/skills", Home(".adal/skills"), home!(".adal")),
-        Agent { universal_list: false, ..agent("universal", "Universal", ".agents/skills", Config("agents/skills"), |_| false) },
+        Agent { universal_list: false, ..agent("universal", "Universal", SHARED, Config("agents/skills"), |_| false) },
     ]
 }
 
@@ -250,15 +282,30 @@ fn eve_frontmatter(raw: &str) -> R<String> {
     Ok(format!("---\n{}\n---\n{content}", crate::js::trim_end(&crate::yaml_write::stringify(&Json::Obj(keep)))))
 }
 
-/// `LEGACY_AGENT_PROJECT_SKILL_DIRS`.
-const LEGACY_PROJECT_DIRS: [&str; 10] = [".cline/skills", ".codex/skills", ".factory/skills", ".github/skills", ".goose/skills", ".kilo/skills", ".kilocode/skills", ".opencode/skills", ".pi/skills", ".zencoder/skills"];
-
-/// `AGENT_PROJECT_SKILL_DIRS`: every project folder and the legacy ones, once, without `skills`, sorted.
+/// `AGENT_PROJECT_SKILL_DIRS`: every project folder, now and before, once, without `skills`, sorted.
 pub fn project_dirs() -> Vec<&'static str> {
-    let mut dirs: Vec<&'static str> = all().iter().map(|a| a.project).chain(LEGACY_PROJECT_DIRS).filter(|d| *d != "skills").collect();
+    let mut dirs: Vec<&'static str> = all().iter().flat_map(|a| std::iter::once(a.project).chain(a.legacy.iter().copied())).filter(|d| *d != "skills").collect();
     dirs.sort_by(|a, b| crate::js::order(a, b));
     dirs.dedup();
     dirs
+}
+/// `getMigratableLegacySkillsDirs`: the folders agents kept skills in before and no agent does now.
+pub fn legacy_dirs(cx: &Cx, global: bool) -> Vec<String> {
+    let mut now = vec![resolve(&[if global { &cx.home } else { &cx.cwd }, SHARED])];
+    let mut then: Vec<String> = Vec::new();
+    for a in all() {
+        if global {
+            if !a.reads_canonical_globally() { now.extend(a.global_dir(cx).map(|d| resolve(&[&d]))) }
+            then.extend(a.legacy_global.iter().filter_map(|g| g.at(cx)).map(|d| resolve(&[&d])));
+        } else {
+            now.push(resolve(&[&cx.cwd, a.project]));
+            then.extend(a.legacy.iter().map(|d| resolve(&[&cx.cwd, d])));
+        }
+    }
+    then.retain(|d| !now.contains(d));
+    then.sort_by(|a, b| crate::js::order(a, b));
+    then.dedup();
+    then
 }
 
 #[cfg(test)]
@@ -266,15 +313,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_table_is_the_tools_79_agents_in_its_order() {
+    fn the_table_is_the_tools_78_agents_in_its_order() {
         let ids: Vec<&str> = all().iter().map(|a| a.id).collect();
-        assert_eq!(ids.len(), 79);
+        assert_eq!(ids.len(), 78);
         assert_eq!(&ids[..12], ["aider-desk", "amp", "antigravity", "antigravity-cli", "astrbot", "autohand-code", "augment", "bob", "claude-code", "openclaw", "cline", "codearts-agent"]);
         assert_eq!(ids.last(), Some(&"universal"));
     }
     #[test]
     fn universal_readers_are_the_ones_the_tool_adds() {
         let list: Vec<&str> = all().iter().filter(|a| a.in_universal_list() && a.reads_canonical_globally()).map(|a| a.id).collect();
-        assert_eq!(list, ["amp", "cline", "codex", "cursor", "deepagents", "dexto", "droid", "firebender", "fx", "gemini-cli", "github-copilot", "goose", "kilo", "kimi-code-cli", "loaf", "opencode", "pi", "sarvam-code", "warp", "zed", "zencoder", "promptscript"]);
+        assert_eq!(list, ["amp", "antigravity-cli", "autohand-code", "augment", "cline", "codestudio", "codex", "command-code", "crush", "cursor", "deepagents", "devin", "dexto", "droid", "firebender", "fx", "gemini-cli", "github-copilot", "goose", "grok", "junie", "kilo", "kimchi", "kimi-code-cli", "kiro-cli", "loaf", "mcpjam", "minimax-code", "mistral-vibe", "mux", "opencode", "openhands", "pi", "posit-assistant", "qoder", "qoder-cn", "qwen-code", "reasonix", "rovodev", "roo", "sarvam-code", "tabnine-cli", "warp", "windsurf", "zed", "zcode", "zencoder", "zenflow", "pochi"]);
     }
 }

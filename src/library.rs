@@ -43,8 +43,11 @@ pub fn list_from(env: &Env, from: &str, names: &[String]) -> R<Vec<Listed>> {
     let own = if s.kind == parse::Kind::WellKnown { site(&cx, &s.url, internal)? } else { None };
     let found = match own { Some(f) => f, None => resolve(&cx, &s, &Want { names: &names, patterns: true, internal, ..Want::default() }, &mut Spinner::silent())? };
     if found.skills.is_empty() { return Err("No valid skills found. Skills require a SKILL.md with name and description.".into()) }
-    let (plugins, rest) = output::by_plugin(&found.skills, |s: &discover::Skill| s.plugin_name.as_deref());
-    Ok(plugins.into_iter().flat_map(|(_, l)| l).chain(rest).map(|s| Listed { name: s.name.clone(), description: s.description.clone() }).collect())
+    let (plugins, rest) = output::by_plugin(&found.skills, |s: &discover::Skill| s.plugin_names.clone());
+    // One that several plugins list is in each group, but once here.
+    let mut l: Vec<&discover::Skill> = Vec::new();
+    for s in plugins.into_iter().flat_map(|(_, l)| l).chain(rest) { if !l.iter().any(|x| std::ptr::eq(*x, s)) { l.push(s) } }
+    Ok(l.into_iter().map(|s| Listed { name: s.name.clone(), description: s.description.clone() }).collect())
 }
 
 /// `add OWNER/REPO/tree/COMMIT -g|-p -s NAME… -y`. `project`: the project folder for `-p`.

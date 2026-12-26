@@ -1,4 +1,4 @@
-//! Putting a skill where each agent reads it, as skills@1.11.0's installer
+//! Putting a skill where each agent reads it, as skills@1.12.2's installer
 //! chunk does: the real folder in `.agents/skills/<name>`, the other agents
 //! linked to it (relative symlinks; junctions on Windows) or given copies.
 
@@ -80,6 +80,15 @@ fn non_ascii_name(lower: &str) -> String {
     let mut out = String::new();
     for g in tidy.graphemes(true) { if out.len() + g.len() > 255 { break } out.push_str(g) }
     out.trim_end_matches('-').into()
+}
+
+/// `checkInstallNames`: two names must not end up in one folder, among those to install and with those already locked.
+pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>, locked: impl IntoIterator<Item = &'a str>) -> R<()> {
+    let clash = |a: &str, b: &str, folder: &str| Err(coded!(SKILLS_INSTALL_NAME_COLLISION, "\"{}\" and \"{}\" both install to \"{}\".", sanitize_metadata(a), sanitize_metadata(b), sanitize_metadata(folder)).fix("Rename one of the conflicting skills with --rename or the API rename option."));
+    let mut there: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+    for name in names { let folder = folder_name(name); if let Some(first) = there.get(&folder) && *first != name { return clash(first, name, &folder) } there.insert(folder, name); }
+    for first in locked { let folder = folder_name(first); if let Some(second) = there.get(&folder) && *second != first { return clash(first, second, &folder) } }
+    Ok(())
 }
 
 /// `getCanonicalSkillsDir`: `.agents/skills` under HOME (global) or the project.
@@ -240,7 +249,7 @@ pub fn install_for(cx: &Cx, s: &Skill, t: &Target, global: bool, mode: Mode, cre
     let folder = if s.name.is_empty() { basename(&s.path) } else { s.name.clone() };
     // Held in memory by the tool (a snapshot, a website's files): it has no folder to link to or overlap with.
     let on_disk = !s.whole && s.repo_path.is_none();
-    let done = |path: String| Placed { skill: s.display().into(), target: t.clone(), plugin: s.plugin_name.clone(), path, canonical: None, mode, skipped: false, no_dir: false, unlinked: false, error: None };
+    let done = |path: String| Placed { skill: s.display().into(), target: t.clone(), plugin: s.plugin(), path, canonical: None, mode, skipped: false, no_dir: false, unlinked: false, error: None };
     let failed = |path: String, why: &str| Placed { error: Some(why.into()), ..done(path) };
     if global && !a.has_global() { return failed(String::new(), &format!("{} does not support global skill installation", a.name)) }
     let base = t.base(cx, global);
@@ -251,21 +260,22 @@ pub fn install_for(cx: &Cx, s: &Skill, t: &Target, global: bool, mode: Mode, cre
     let there = |path: &str| Placed { canonical: Some(canonical.clone()), mode: if on_disk { mode } else { Mode::Symlink }, ..done(path.into()) };
     let go = || -> R<Placed> {
         if on_disk && overlap(&s.path, &agent_dir) { return Ok(Placed { skipped: true, ..done(agent_dir.clone()) }) }
-        let skip = || skips_agent_dir(cx, a, global, creates_root);
+        let skip = skips_agent_dir(cx, a, global, creates_root);
         if mode == Mode::Copy {
-            if skip() { return Ok(Placed { skipped: true, no_dir: true, ..done(agent_dir.clone()) }) }
+            if skip { return Ok(Placed { skipped: true, no_dir: true, ..done(agent_dir.clone()) }) }
             write_copy(s, &agent_dir, a)?;
             return Ok(done(agent_dir.clone()));
         }
+        if a.eve && mode == Mode::Symlink && skip { return Ok(Placed { skipped: true, no_dir: true, canonical: None, ..there(&agent_dir) }) }
         let is_canonical = on_disk && resolve(&[&s.path]) == resolve(&[&canonical]);
         if on_disk && !is_canonical && overlap(&s.path, &canonical) { return Ok(Placed { skipped: true, ..there(&canonical) }) }
         let reads_canonical = global && a.reads_canonical_globally();
         let ready = is_canonical || ready;
         if !ready { not_category(&canonical)? }
-        if !reads_canonical && !skip() { not_category(&agent_dir)? }
+        if !reads_canonical && !skip { not_category(&agent_dir)? }
         if !ready && !(mode == Mode::Link && on_disk && link(&s.path, &canonical)?) { write_copy(s, &canonical, a)? }
         if reads_canonical { return Ok(there(&canonical)) }
-        if skip() { return Ok(Placed { skipped: true, no_dir: true, ..there(&canonical) }) }
+        if skip { return Ok(Placed { skipped: true, no_dir: true, ..there(&canonical) }) }
         if link(&canonical, &agent_dir)? { return Ok(there(&agent_dir)) }
         write_copy(s, &agent_dir, a)?;
         Ok(Placed { unlinked: true, ..there(&agent_dir) })
@@ -299,7 +309,10 @@ pub fn never(_: &Agent) -> bool { false }
 pub fn no_skip(_: &Skill, _: &Target) -> bool { false }
 impl Placement<'static> {
     /// `projectPlacement`.
-    pub fn project(agents: &[&'static Agent], mode: Mode) -> Self { Placement { global: false, targets: agents.iter().map(|a| Target::from(*a)).collect(), mode, creates_root: &always, skip: &no_skip } }
+    pub fn project(agents: &[&'static Agent], mode: Mode, subs: Option<&[String]>) -> Self {
+        let subs: Vec<Option<String>> = subs.filter(|l| !l.is_empty()).map_or(vec![None], |l| l.iter().map(|s| Some(s.clone()).filter(|s| !s.is_empty())).collect());
+        Placement { global: false, targets: crate::targets::build(agents, &subs), mode, creates_root: &always, skip: &no_skip }
+    }
 }
 
 /// `installToTargets`: every skill in every place, the outcomes in that order.

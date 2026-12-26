@@ -5,6 +5,7 @@
 use std::fs;
 
 use crate::agents::{self, Agent};
+use crate::config::Config;
 use crate::cx::Cx;
 use crate::discover::entries;
 use crate::fs::{exists, R};
@@ -42,7 +43,7 @@ fn contained(p: &str, project: Option<&str>) -> Option<String> {
 fn skill_md(dir: &str) -> Option<String> {
     let exact = join!(dir, "SKILL.md");
     if exists(&exact) { return Some(exact) }
-    entries(dir)?.into_iter().find(|e| e.name.to_lowercase() == "skill.md").map(|e| join!(dir, e.name))
+    entries(dir)?.into_iter().map(|e| e.name).filter(|n| n.to_lowercase() == "skill.md").min().map(|n| join!(dir, n))
 }
 /// `resolveExistingCopy`: a real folder with a skill in it.
 fn copy_at(p: &str, project: Option<&str>) -> Option<String> {
@@ -56,13 +57,13 @@ fn copy_at(p: &str, project: Option<&str>) -> Option<String> {
 pub struct Places { usual: Option<Vec<&'static Agent>> }
 impl Places {
     /// `subs`: Eve's subagents the lock names; `mode`: how the lock says it was put.
-    pub fn of(&mut self, cx: &Cx, global: bool, name: Option<&str>, subs: Option<&[String]>, mode: Option<Mode>) -> R<Placement<'static>> {
+    pub fn of(&mut self, cx: &Cx, cfg: &Config, global: bool, name: Option<&str>, subs: Option<&[String]>, mode: Option<Mode>) -> R<Placement<'static>> {
         let eves: Vec<&'static Agent> = agents::all().iter().filter(|a| a.eve).collect();
         let root = if global { None } else { real(&cx.cwd).ok() };
         let root = root.as_deref();
         let subs = subs.filter(|s| !global && !s.is_empty());
         let each: Vec<Option<String>> = subs.map_or(vec![None], |l| l.iter().map(|s| (!s.is_empty()).then(|| s.clone())).collect());
-        let made = |targets, mode| Placement { global, targets, mode, creates_root: if subs.is_some() { &|a: &Agent| a.eve } else { &place::never }, skip: &place::no_skip };
+        let made = |targets, mode, anew: bool| Placement { global, targets, mode, creates_root: if anew { &|a: &Agent| a.eve } else { &place::never }, skip: &place::no_skip };
         let keep = |targets: Vec<Target>, mode: Mode| -> R<Vec<Target>> {
             let Some(name) = name.filter(|_| !global) else { return Ok(targets) };
             let Some(root) = root else { return Ok(vec![]) };
@@ -74,10 +75,12 @@ impl Places {
         if let Some(name) = name {
             // `hasOwnCanonicalSkill`: Eve may have it as one file.
             let own = |t: &Target| -> R<bool> { let p = t.path(cx, false, name)?; let one = format!("{p}.md"); Ok(copy_at(&p, root).is_some() || t.agent.eve && fs::symlink_metadata(&one).is_ok_and(|m| m.is_file()) && contained(&one, root).is_some()) };
+            // `refreshTargets`: Eve's subagents are only written to where the config allows it, or where the skill already is.
+            let refresh = |l: Vec<Target>| -> R<Vec<Target>> { let mut out = Vec::new(); for t in l { if subs.is_none() || !t.agent.eve || cfg.allows(t.agent.id) || root.is_some() && own(&t)? { out.push(t) } } Ok(out) };
             if mode != Some(Mode::Copy) && self.shared(cx, global, name, root)? {
                 let mut list: Vec<&'static Agent> = agents::find("universal").into_iter().collect();
                 if root.is_some() { for a in &eves { if subs.is_some() || own(&Target::from(*a))? { list.push(a) } } }
-                return Ok(made(keep(build(&list, &each), Mode::Symlink)?, Mode::Symlink));
+                return Ok(made(refresh(keep(build(&list, &each), Mode::Symlink)?)?, Mode::Symlink, true));
             }
             // `existingCopies`.
             let mut found: Vec<Target> = Vec::new();
@@ -98,13 +101,14 @@ impl Places {
                     }
                 }
             }
-            if !found.is_empty() { return Ok(made(found, Mode::Copy)) }
+            let found = refresh(found)?;
+            if !found.is_empty() { return Ok(made(found, Mode::Copy, true)) }
         }
-        let mut list = self.usual.get_or_insert_with(|| skip_without_global(automatic(cx, !global), global, &[])).clone();
-        if subs.is_some() { for a in &eves { if !list.contains(a) { list.push(a) } } }
+        let mut list = self.usual.get_or_insert_with(|| skip_without_global(automatic(cx, !global, cfg), global, &[])).clone();
+        if subs.is_some() { for a in &eves { if cfg.allows(a.id) && !list.contains(a) { list.push(a) } } }
         let targets = build(&list, &each);
         let mode = mode.unwrap_or_else(|| default_mode(cx, &targets, global));
-        Ok(made(keep(targets, mode)?, mode))
+        Ok(made(keep(targets, mode)?, mode, subs.is_some()))
     }
     /// `hasCanonicalInstall`.
     fn shared(&self, cx: &Cx, global: bool, name: &str, root: Option<&str>) -> R<bool> {

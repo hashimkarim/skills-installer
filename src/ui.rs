@@ -19,6 +19,8 @@ thread_local! {
     static KEPT: RefCell<Option<Vec<(bool, String)>>> = const { RefCell::new(None) };
     /// Who is told of warnings instead of stderr (`withWarnings`).
     static HEARS: RefCell<Option<Hears>> = const { RefCell::new(None) };
+    /// Inside a command laid out with clack's signs, where warnings get one too (`isInClackFlow`).
+    static FLOW: Cell<bool> = const { Cell::new(false) };
     static EXIT: Cell<i32> = const { Cell::new(0) };
 }
 /// Takes a warning.
@@ -83,11 +85,11 @@ pub fn each<T: Sync, U: Send>(list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U
 /// `mapConcurrent`: at most `most` at a time. What each prints comes out in the list's order.
 pub fn each_of<T: Sync, U: Send>(most: usize, list: &[T], ask: impl Fn(&T) -> U + Sync) -> Vec<U> {
     if let [one] = list { return vec![ask(one)] }
-    let (quiet, aside, hears) = (quiet(), ASIDE.with(Cell::get), HEARS.with(|h| h.borrow().clone()));
+    let (quiet, aside, flow, hears) = (quiet(), ASIDE.with(Cell::get), in_flow(), HEARS.with(|h| h.borrow().clone()));
     let hears = &hears;
     let next = AtomicUsize::new(0);
     let worker = || {
-        QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); HEARS.with(|h| h.replace(hears.clone()));
+        QUIET.with(|q| q.set(quiet)); ASIDE.with(|a| a.set(aside)); FLOW.with(|f| f.set(flow)); HEARS.with(|h| h.replace(hears.clone()));
         std::iter::from_fn(|| { let i = next.fetch_add(1, Ordering::Relaxed); let x = list.get(i)?; Some((i, parts(|| ask(x)))) }).collect::<Vec<_>>()
     };
     let mut done: Vec<_> = std::thread::scope(|s| {
@@ -119,6 +121,20 @@ pub fn err_line(s: &str) { err(&format!("{s}\n")) }
 pub fn warn(e: &Error) { match HEARS.with(|h| h.borrow().clone()) { Some(h) => h(e), None => err_line(&format_error(e)) } }
 /// `withWarnings`: runs `f`, telling `hears` what it warns of. Nothing it says is printed.
 pub fn heard<T>(hears: Hears, f: impl FnOnce() -> T) -> T { let was = HEARS.with(|h| h.replace(Some(hears))); let r = keep(f).0; HEARS.with(|h| h.replace(was)); r }
+
+pub fn in_flow() -> bool { FLOW.with(Cell::get) }
+/// `withClackWarnings`: runs `f` with warnings shown as clack's, on stderr.
+pub fn flow<T>(f: impl FnOnce() -> T) -> T {
+    if in_flow() { return f() }
+    FLOW.with(|x| x.set(true));
+    let was = HEARS.with(|h| h.replace(Some(Arc::new(|e: &Error| err(&clack(Log::Warn, &format_error(e)))))));
+    let r = f();
+    HEARS.with(|h| h.replace(was));
+    FLOW.with(|x| x.set(false));
+    r
+}
+/// More of a warning just given (`clackWarnDetail`, or plain lines outside a flow).
+pub fn warn_more(m: &str) { if in_flow() { err(&clack(Log::Message, m)) } else { err_line(m) } }
 
 fn paint(on: bool, open: &str, close: &str, replace: &str, s: &str) -> String {
     if !on { return s.into() }
@@ -178,7 +194,9 @@ pub fn error(m: impl AsRef<str>) { log(Log::Error, m) }
 /// `diagnosticDetail`: said even when quiet.
 pub fn detail(m: impl AsRef<str>) { let t = clack(Log::Message, m.as_ref()); if quiet() { err(&t) } else { out(&t) } }
 pub fn intro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}  {}\n", st::gray(or("┌", "T")), m.as_ref())) } }
-pub fn outro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}\n{}  {}\n\n", st::gray(bar()), st::gray(or("└", "—")), m.as_ref())) } }
+/// `indentOutro`: what follows the first line, under it.
+fn under(m: &str) -> String { m.split('\n').enumerate().map(|(i, l)| if i == 0 || l.is_empty() { l.into() } else { format!("   {l}") }).collect::<Vec<_>>().join("\n") }
+pub fn outro(m: impl AsRef<str>) { if !quiet() { out(&format!("{}\n{}  {}\n\n", st::gray(bar()), st::gray(or("└", "—")), under(m.as_ref()))) } }
 pub fn error_outro(m: impl AsRef<str>) { if quiet() { err_line(m.as_ref()) } else { outro(m) } }
 pub fn cancel(m: impl AsRef<str>) { let t = format!("{}  {}\n\n", st::gray(or("└", "—")), st::red(m.as_ref())); if quiet() { err(&t) } else { out(&t) } }
 fn boxed(body: &str, title: &str) -> String {
@@ -191,10 +209,12 @@ fn boxed(body: &str, title: &str) -> String {
     format!("{bar}\n{}  {} {}\n{}\n{}\n", st::green(or("◇", "o")), st::reset(title), st::gray(format!("{}{}", or("─", "-").repeat((t - n).saturating_sub(1).max(1)), or("╮", "+"))), rows.join("\n"), st::gray(format!("{}{}{}", or("├", "+"), or("─", "-").repeat(t + 2), or("╯", "+"))))
 }
 pub fn note(body: &str, title: &str) { if !quiet() { out(&boxed(body, title)) } }
-/// A note shown even when quiet, on stderr then (`securityNote`).
-pub fn loud_note(body: &str, title: &str) { let t = boxed(body, title); if quiet() { err(&t) } else { out(&t) } }
-/// A note a question depends on, shown when `required` (`confirmationNote`).
-pub fn needed_note(body: &str, title: &str, required: bool) { if !quiet() || required { out(&boxed(body, title)) } }
+/// `formatRailSection`: a title with its lines under it.
+pub fn section(title: &str, body: &str) -> String { format!("{title}\n{}", body.split('\n').map(|l| if l.is_empty() { String::new() } else { format!("  {l}") }).collect::<Vec<_>>().join("\n")) }
+/// Shown even when quiet, on stderr then (`securityNote`).
+pub fn loud_note(body: &str, title: &str) { let t = clack(Log::Step, &section(title, body)); if quiet() { err(&t) } else { out(&t) } }
+/// What a question depends on, shown when `required` (`confirmationNote`).
+pub fn needed_note(body: &str, title: &str, required: bool) { if !quiet() || required { out(&clack(Log::Step, &section(title, body))) } }
 
 /// What takes a spinner's last words off the screen.
 fn wiped(was: Option<&str>) -> String {

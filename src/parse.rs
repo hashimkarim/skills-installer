@@ -152,11 +152,11 @@ fn is_local(input: &str) -> bool { crate::path::is_absolute(input) || re!(r"^(?:
 
 /// `looksLikeGitSource`: whether a `#` after this text starts a ref.
 fn looks_git(input: &str, env: &Env) -> bool {
-    if re!(r"(?i)^(?:github:|gitlab:|git@|(?:ssh|https?)://.+\.git(?:$|[/?]))").is_match(input) { return true }
+    if re!(r"(?i)^(?:github:|gitlab:|git@|ssh://|https?://.+\.git(?:$|[/?]))").is_match(input) { return true }
     if re!(r"^https?://").is_match(input) && let Ok(u) = url::Url::parse(input) {
         let path = u.path();
-        if is_github_host(&host_of(&u), env) { return re!(r"^/[^/]+/[^/]+(?:\.git)?(?:/tree/[^/]+(?:/.*)?)?/?$").is_match(path) }
-        if u.host_str() == Some("gitlab.com") { return re!(r"^/.+?/[^/]+(?:\.git)?(?:/-/tree/[^/]+(?:/.*)?)?/?$").is_match(path) }
+        if is_github_host(&host_of(&u), env) || u.host_str() == Some("www.github.com") { return re!(r"^/[^/]+/[^/]+(?:\.git)?(?:/tree/[^/]+(?:/.*)?)?/?$").is_match(path) }
+        if matches!(u.host_str(), Some("gitlab.com" | "www.gitlab.com")) { return re!(r"^/.+?/[^/]+(?:\.git)?(?:/-/tree/[^/]+(?:/.*)?)?/?$").is_match(path) }
         if re!(r"^/.+?/-/tree/[^/]+(?:/.*)?$").is_match(path) || mirrored(path).is_some() { return true }
         let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         if segs.iter().position(|s| *s == "_git").is_some_and(|i| i + 1 < segs.len()) { return true }
@@ -169,6 +169,21 @@ fn split_fragment<'a>(input: &'a str, env: &Env) -> (&'a str, Fragment) {
     if frag.is_empty() || !looks_git(before, env) { return (input, Fragment::default()) }
     let some = |s: &str| (!s.is_empty()).then(|| decode_uri(s));
     match frag.split_once('@') { None => (before, Fragment { git_ref: some(frag), skill: None }), Some((r, s)) => (before, Fragment { git_ref: some(r), skill: some(s) }) }
+}
+
+/// `hasGitHubRootFragmentRef`: `github.com/owner/repo#ref`.
+pub fn root_ref(input: &str, env: &Env) -> bool {
+    let (bare, f) = split_fragment(input, env);
+    f.git_ref.is_some_and(|r| !r.is_empty()) && on_host(bare, "github.com").is_some_and(|u| u.segments.len() == 2 && !u.segments[1].to_lowercase().ends_with(".git"))
+}
+/// `mayHaveUnencodedRefSlash`: a `/tree/a/b` whose branch may be `a/b` rather than `a`.
+pub fn slash_in_ref(input: &str, cwd: &str, env: &Env) -> R<bool> {
+    let bare = split_fragment(input, env).0;
+    let s = source(bare, cwd, env, None)?;
+    let Some(r) = s.git_ref.filter(|r| s.subpath.is_some() && !r.contains('/') && !crate::pat::sha(r)) else { return Ok(false) };
+    if !re!(r"(?i)^https?:").is_match(&s.url) { return Ok(false) }
+    let l = split_web(bare, false).map_or_else(Vec::new, |u| u.segments);
+    Ok((0..l.len()).any(|i| l[i] == "tree" && l.get(i + 1).map_or(String::new(), |n| decode_uri(n)) == r))
 }
 
 /// `isVersionPin`: `owner/repo@v1.2.0` and `owner/repo@<commit>` name a ref, not a skill.
@@ -199,13 +214,13 @@ pub fn source(input: &str, cwd: &str, env: &Env, host: Option<&str>) -> R<Source
     if let Some(c) = re!(r"^(github|gitlab):(.+)$").captures(input) {
         let base = if &c[1] == "gitlab" { format!("https://gitlab.com/{}", &c[2]) } else { c[2].to_string() };
         let frag = if f.git_ref.is_none() && f.skill.is_none() { String::new() } else { format!("#{}{}", f.git_ref.as_deref().map_or(String::new(), encode_uri), f.skill.as_deref().map_or(String::new(), |s| format!("@{}", encode_uri(s)))) };
-        return source(&format!("{base}{frag}"), cwd, env, None);
+        return source(&format!("{base}{frag}"), cwd, env, host);
     }
     if is_hosted_file(input) { return Ok(Source::new(Kind::Download, input)) }
     if let Some(u) = split_web(input, true).filter(|u| u.host != "github.com" && is_github_host(&u.host, env)) && let Some(s) = github_web(&u, Kind::Git, &f)? { return Ok(s) }
-    if let Some(c) = re!(r"^git@([^:]+):([^/]+)/([^/]+?)(?:\.git)?/tree/([^/]+)(?:/(.+))?$").captures(input) && is_github_host(&c[1], env) {
-        let sub = c.get(5).map(|m| subpath_ok(m.as_str().into())).transpose()?;
-        return Ok(Source::build(Kind::Git, format!("git@{}:{}/{}.git", &c[1], &c[2], &c[3]), Some(c[4].into()), sub, f.skill));
+    if let Some(c) = re!(r"^git@([^:]+):([^/]+)/([^/]+?)(?:\.git)?/tree/([^/]+(?:/.+)?)$").captures(input) && is_github_host(&c[1], env) {
+        let (git_ref, sub) = tree_parts(&c[4].split('/').map(String::from).collect::<Vec<_>>())?;
+        return Ok(Source::build(Kind::Git, format!("git@{}:{}/{}.git", &c[1], &c[2], &c[3]), Some(git_ref), sub, f.skill));
     }
     if let Some(u) = on_host(input, "github.com") && let Some(s) = github_web(&u, Kind::Github, &f)? { return Ok(s) }
     let gitlab = on_host(input, "gitlab.com").map(|u| Web { origin: "https://gitlab.com".into(), ..u });
@@ -216,12 +231,12 @@ pub fn source(input: &str, cwd: &str, env: &Env, host: Option<&str>) -> R<Source
     if !input.contains(':') && !input.starts_with(['.', '/']) {
         let host = host.map_or_else(|| github_host(env), String::from);
         let kind = if host == "github.com" { Kind::Github } else { Kind::Git };
-        if let Some(c) = re!(r"^([^/]+)/([^/@]+)@(.+)$").captures(input) {
+        if let Some(c) = re!(r"^([^/]+)/([^/@]+?)(?:\.git)?@(.+)$").captures(input) {
             let url = format!("https://{host}/{}/{}.git", &c[1], &c[2]);
             if f.git_ref.is_none() && f.skill.is_none() && is_version(&c[3]) { return Ok(Source { git_ref: Some(c[3].into()), ..Source::new(kind, url) }) }
             return Ok(Source::build(kind, url, f.git_ref, None, f.skill.or_else(|| Some(c[3].into()))));
         }
-        if let Some(c) = re!(r"^([^/]+)/([^/]+)(?:/(.+?))?/?$").captures(input) {
+        if let Some(c) = re!(r"^([^/]+)/([^/]+?)(?:\.git)?(?:/(.+?))?/?$").captures(input) {
             let sub = c.get(3).map(|m| subpath_ok(m.as_str().into())).transpose()?;
             return Ok(Source::build(kind, format!("https://{host}/{}/{}.git", &c[1], &c[2]), f.git_ref, sub, f.skill));
         }

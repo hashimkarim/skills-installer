@@ -1,4 +1,4 @@
-//! SKILL.md frontmatter as skills@1.11.0 reads it: its own fast parser for
+//! SKILL.md frontmatter as skills@1.12.2 reads it: its own fast parser for
 //! simple `key: value` lines, else a full YAML parse (the tool uses the `yaml`
 //! package; YAML 1.2 here too). Only what the installer needs comes out:
 //! strings, booleans and one level of maps.
@@ -23,7 +23,7 @@ pub fn offset(raw: &str) -> usize {
     if i == 0 || b[i - 1] == b'\n' || raw[..i].ends_with('\u{feff}') { i } else { 0 }
 }
 
-static FRONTMATTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^---\r?\n((?s:.*?))\r?\n---\r?\n?((?s:.*))$").expect("fixed pattern"));
+static FRONTMATTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^---\r?\n((?s:.*?))\r?\n---[ \t]*(?:\r?\n|$)((?s:.*))$").expect("fixed pattern"));
 
 /// The YAML between the fences, if there are fences.
 pub fn body(raw: &str) -> Option<String> {
@@ -34,18 +34,18 @@ pub fn body(raw: &str) -> Option<String> {
 /// `parseFrontmatter(raw).content`: what follows the frontmatter, or all of it.
 pub fn content(raw: &str) -> &str { FRONTMATTER.captures(&raw[offset(raw)..]).map_or(raw, |c| c.get(2).map_or("", |m| m.as_str())) }
 
-/// `setFrontmatterName`: `name` and the lines that continue it replaced, or added first; the rest untouched.
+/// `setFrontmatterName`: the value of `name` replaced, or a `name` added first; the rest untouched.
 pub fn set_name(raw: &str, name: &str) -> String {
     let at = offset(raw);
     let tail = &raw[at..];
-    let Some(c) = crate::re!(r"^(---(\r?\n))((?s:.*?))(\r?\n---(?:\r?\n|$))").captures(tail) else { return raw.into() };
-    let line = crate::yaml_write::stringify(&Json::Obj(crate::obj! { "name" => name })).trim_end().to_string();
-    let mut lines: Vec<String> = split_lines(&c[3]).into_iter().map(String::from).collect();
-    match lines.iter().position(|l| crate::re!(r"^name\s*:").is_match(l)) {
-        None => lines.insert(0, line),
-        Some(i) => { let end = (i + 1..lines.len()).find(|&k| !lines[k].starts_with([' ', '\t'])).unwrap_or(lines.len()); lines.splice(i..end, [line]); }
-    }
-    format!("{}{}{}{}{}", &raw[..at], &c[1], lines.join(&c[2]), &c[4], &tail[c[0].len()..])
+    let Some(c) = crate::re!(r"^(---(\r?\n))((?s:.*?))(\r?\n---[ \t]*(?:\r?\n|$))").captures(tail) else { return raw.into() };
+    let (yaml, value) = (&c[3], crate::yaml_write::one_line(name));
+    let new = match crate::yaml_doc::place_of(yaml, "name") {
+        Some((from, to)) if from == to => { let end = crate::js::trim_end(&yaml[..from]).len(); format!("{} {value}{}", &yaml[..end], &yaml[end..]) }
+        Some((from, to)) => format!("{}{value}{}", &yaml[..from], &yaml[from + crate::js::trim_end(&yaml[from..to]).len()..]),
+        None => format!("name: {value}{}{yaml}", &c[2]),
+    };
+    format!("{}{}{new}{}{}", &raw[..at], &c[1], &c[4], &tail[c[0].len()..])
 }
 
 /// The frontmatter as data; `Err` is a YAML error the tool would report.

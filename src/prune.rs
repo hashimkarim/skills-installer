@@ -68,7 +68,7 @@ pub fn kept_because(cx: &Cx, name: &str, global: bool, entry: Option<&Json>, che
     if text(e, "skillName").is_some_and(|n| n != name) { return Some("the installed skill was renamed") }
     let Some(url) = lineage::clone_url(e).filter(|_| gone(cx, checkout, path)) else { return Some("the current source path cannot be verified as deleted") };
     let from = crate::parse::Source { git_ref: Some(commit.into()), ..lineage::repo(e, &url) };
-    let Ok(first) = source::checkout(&cx.f, &from, cx.submodules, &cx.env) else { return Some("the original installed commit cannot be retrieved") };
+    let Ok(first) = source::checkout(&cx.f, &from, cx.submodules, &cx.env).map(source::Checkout::with_submodules) else { return Some("the original installed commit cannot be retrieved") };
     if first.commit != Some(commit.to_lowercase()) { return Some("the original installed commit cannot be verified") }
     verify(cx, name, e, path, &first.root).unwrap_or(Some("the installed or original contents cannot be inspected"))
 }

@@ -16,7 +16,7 @@ use crate::gitignore::{self, candidate, Change};
 use crate::json::{Json, Obj};
 use crate::path::{basename, dirname, relative, resolve, SEP};
 use crate::place::{canonical, canonical_root, folder_name, install_for, remove, skips_agent_dir, Mode, Placed, Placement, Target};
-use crate::output::{print_done, short};
+use crate::output::{print_done, short, some_of};
 use crate::prompt;
 use crate::shipped::{self, Request, Shipped};
 use crate::targets::{self, choose_beside_universal};
@@ -250,16 +250,9 @@ impl Sync<'_> {
 
 /// `runSync`.
 pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
+    if !ui::in_flow() { return ui::flow(|| run(cx, o, cfg)) }
     let caller = cx.caller();
-    if let Some(name) = caller {
-        o.yes = true;
-        if o.agents.as_ref().is_none_or(Vec::is_empty) && let Some(id) = agent_id(name) {
-            let mut l = vec![id.to_string()];
-            l.extend(agents::all().iter().filter(|a| a.in_universal_list()).map(|a| a.id.to_string()));
-            js::unique(&mut l);
-            o.agents = Some(l);
-        }
-    }
+    if caller.is_some() { o.yes = true }
     ui::line("");
     match caller { Some(name) => detected(name, "installing"), None => ui::intro(pc::bg_cyan(pc::black(" skills sync "))) }
     let mut sp = Spinner::new();
@@ -283,7 +276,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
 
     let shipped_names: Vec<String> = ships.iter().map(|s| folder_name(&s.skill.name)).collect();
     let mut stale: Vec<Stale> = Vec::new();
-    if !o.no_cleanup {
+    if !o.no_cleanup && !found.incomplete {
         let (mut old, mut current): (Vec<(String, String)>, Vec<String>) = (vec![], vec![]);
         for (k, e) in locks::skills(&me.lock).iter() {
             let still = remote.iter().any(|r| requests(r, k, e) && me.allows(r, k));
@@ -299,18 +292,21 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
         stale = names.into_iter().map(|n| Stale { key: old.iter().find(|(x, _)| *x == n).map(|(_, k)| k.clone()), name: n }).collect();
         if frozen && refuse(&stale.iter().map(|s| format!("{} is no longer provided by a dependency", s.name)).collect::<Vec<_>>()) { return Ok(()) }
     }
-    // `isRemoteAlreadyInstalled`.
-    let mut here: Vec<bool> = Vec::new();
-    for r in &remote {
-        let mut names: Vec<String> = Vec::new();
-        for (n, e) in locks::skills(&me.lock).iter() { if r.locked(e) && exists(&canonical(cx, false, n)?) { names.push(folder_name(text(e, "skillName").unwrap_or(n))) } }
-        here.push(if r.skills.is_empty() { !names.is_empty() } else { r.skills.iter().all(|n| names.contains(&folder_name(n))) });
+    // Of each source, what isn't here yet; all of it when none is.
+    let mut to_fetch: Vec<Request> = Vec::new();
+    for r in remote.iter().filter(|_| !o.no_remote) {
+        let (mut here, mut away): (Vec<(&String, &Json)>, Vec<String>) = (vec![], vec![]);
+        for (n, e) in locks::skills(&me.lock).iter().filter(|(n, e)| requests(r, n, e) && me.allows(r, n)) {
+            if exists(&crate::join!(canonical(cx, false, n)?, "SKILL.md")) { here.push((n, e)) } else { away.push(text(e, "skillName").unwrap_or(n).into()) }
+        }
+        if here.is_empty() { to_fetch.push(r.clone()); continue }
+        if !r.skills.is_empty() { away = r.skills.iter().filter(|w| !here.iter().any(|(n, e)| selects(w, n, e))).cloned().collect() }
+        if !away.is_empty() { to_fetch.push(Request { skills: away, ..r.clone() }) }
     }
-    let to_fetch: Vec<&Request> = if o.no_remote { vec![] } else { remote.iter().zip(&here).filter(|(_, h)| !**h).map(|(r, _)| r).collect() };
     let mut cached: Vec<Cached> = Vec::new();
     if !o.no_remote {
         for (n, e) in locks::skills(&me.lock).iter() {
-            let known = remote.iter().zip(&here).any(|(r, h)| *h && requests(r, n, e) && me.allows(r, n));
+            let known = remote.iter().any(|r| requests(r, n, e) && me.allows(r, n));
             if shipped_names.contains(&folder_name(n)) || !known { continue }
             if let Some(skill) = parse_skill_md(&crate::join!(canonical(cx, false, n)?, "SKILL.md"), cx.internal(), false) { cached.push(Cached { skill, source: text(e, "source").unwrap_or("").into(), agents: vec![] }) }
         }
@@ -325,7 +321,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
         ui::info(format!("{} {}", pc::cyan(&s.skill.name), pc::dim(format!("from {}", s.package))));
         ui::message(pc::dim(format!("  {}", s.skill.description)));
     }
-    let list = if any { choose(cx, o, cfg, &mut sp)? } else { vec![] };
+    let list = if any { choose(cx, o, cfg, caller.and_then(agent_id), &mut sp)? } else { vec![] };
 
     // Of the packages that ship a skill of one name, the one closest to the project.
     let mut by_name: Vec<(&String, Vec<&Shipped>)> = Vec::new();
@@ -368,7 +364,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
         lines.extend([format!("{} {}", pc::cyan(&s.skill.name), pc::dim(format!("← {}", s.package))), format!("  {}", pc::dim(arrow))]);
     }
     for r in &to_fetch { lines.push(format!("{} {}", pc::cyan(record::project_source(&r.source)), pc::dim(format!("← {} (remote)", r.via)))) }
-    for c in &again { lines.push(format!("{} {}", pc::cyan(&c.skill.name), pc::dim(format!("← {} (cached), link to {}", c.source, c.agents.iter().map(|a| a.id).collect::<Vec<_>>().join(", "))))) }
+    for c in &again { lines.push(format!("{} {}", pc::cyan(&c.skill.name), pc::dim(format!("← {} (cached), {} to {}", c.source, if mode == Mode::Copy { "copy" } else { "link" }, some_of(&c.agents.iter().map(|a| a.name.to_string()).collect::<Vec<_>>(), 5))))) }
     ui::line("");
     ui::note(&lines.join("\n"), "Sync Summary");
 
@@ -383,7 +379,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
                 if !skips_agent_dir(cx, a, false, copy) { plan(Target::from(*a).path(cx, false, &s.skill.name)?, copy) }
             }
         }
-        for c in &again { names.push(folder_name(&c.skill.name)); for a in &c.agents { plan(Target::from(*a).path(cx, false, &c.skill.name)?, false) } }
+        for c in &again { names.push(folder_name(&c.skill.name)); for a in &c.agents { plan(Target::from(*a).path(cx, false, &c.skill.name)?, mode == Mode::Copy) } }
         let (pruned_paths, _) = me.prune(&stale, false)?;
         me.gitignore(More { dry: true, active: names, pruned: stale.iter().map(|s| s.name.clone()).collect(), pruned_paths, planned });
         ui::outro(pc::dim("Dry run — nothing changed."));
@@ -406,7 +402,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
 
     sp.start("Syncing skills…");
     let mut done: Vec<(String, Placed)> = Vec::new();
-    for c in &keep { for a in &c.agents { done.push((c.source.clone(), install_for(cx, &c.skill, &Target::from(*a), false, Mode::Symlink, true, false))) } }
+    for c in &keep { for a in &c.agents { done.push((c.source.clone(), install_for(cx, &c.skill, &Target::from(*a), false, if mode == Mode::Copy { Mode::Copy } else { Mode::Symlink }, true, false))) } }
     for s in &now { done.extend(me.install(&s.skill, &list, mode).into_iter().map(|r| (s.package.clone(), r))) }
     sp.stop("Sync complete");
     let good: Vec<&(String, Placed)> = done.iter().filter(|(_, r)| r.ok()).collect();
@@ -421,7 +417,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
     }
     let mut active: Vec<String> = good.iter().map(|(_, r)| r.skill.clone()).collect();
     let claimed = RefCell::new(shipped_names);
-    active.extend(me.fetch(&to_fetch, &list, &left, &claimed)?);
+    active.extend(me.fetch(&to_fetch, &list, mode == Mode::Copy, &left, &claimed)?);
     me.gitignore(More { active, ..More::default() });
     ui::line("");
     if !good.is_empty() {
@@ -436,18 +432,19 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
         ui::error(pc::red(format!("Failed to install {}", bad.len())));
         for (_, r) in bad { ui::message(format!("  {} {} → {}: {}", pc::red("✗"), r.skill, r.target.agent.name, pc::dim(r.error.as_deref().unwrap_or("")))) }
     }
+    ui::line("");
     print_done(None);
     Ok(())
 }
 
 impl Sync<'_> {
     /// The git sources packages ask for: fetched and installed; the names. `left`: skills whose lock entry changed; `claimed`: names this sync has given out.
-    fn fetch(&self, l: &[&Request], list: &[&'static Agent], left: &[String], claimed: &RefCell<Vec<String>>) -> R<Vec<String>> {
+    fn fetch(&self, l: &[Request], list: &[&'static Agent], copy: bool, left: &[String], claimed: &RefCell<Vec<String>>) -> R<Vec<String>> {
         let (cx, mut names) = (self.cx, vec![]);
         // With the lock held as it is, each commit it names is fetched for the skills that are from it.
         let mut asks: Vec<(&Request, Ask)> = Vec::new();
         for r in l {
-            let mine: Vec<(&String, &Json)> = if self.frozen { locks::skills(&self.lock).iter().filter(|(_, e)| r.locked(e)).collect() } else { vec![] };
+            let mine: Vec<(&String, &Json)> = if self.frozen { locks::skills(&self.lock).iter().filter(|(n, e)| requests(r, n, e)).collect() } else { vec![] };
             if mine.is_empty() || !r.skills.iter().all(|w| mine.iter().any(|(n, e)| selects(w, n, e))) { asks.push((r, Ask::new(r.source.clone(), r.skills.clone()))); continue }
             let mut by: Vec<(Option<&str>, Vec<String>)> = Vec::new();
             for (n, e) in mine { let (c, name) = (text(e, "commit"), text(e, "skillName").unwrap_or(n).to_string()); match by.iter_mut().find(|(x, _)| *x == c) { Some((_, l)) => l.push(name), None => by.push((c, vec![name])) } }
@@ -470,7 +467,8 @@ impl Sync<'_> {
                 }
                 Ok(out)
             };
-            let done = batch::install_project(cx, f, &Project { skills: &a.skills, placement: Placement::project(list, Mode::Symlink), pick: Some(&pick), frozen: self.frozen.then_some(&self.lock), via: Some(&r.via), mode: None });
+            let via = |_: &str| Some(r.via.clone());
+            let done = batch::install_project(cx, f, &Project { skills: &a.skills, placement: Placement::project(list, if copy { Mode::Copy } else { Mode::Symlink }, None), pick: Some(&pick), frozen: self.frozen.then_some(&self.lock), via: Some(&via), subs: None, record: true });
             if let Some(e) = done.error { ui::error(format!("Failed to install from {}: {e}", pc::cyan(&label))); ui::fail(); continue }
             if !done.installed.is_empty() { ui::success(format!("Installed {} from {label}", done.installed.iter().map(pc::cyan).collect::<Vec<_>>().join(", "))) }
             names.extend(done.installed);
@@ -482,8 +480,17 @@ impl Sync<'_> {
 }
 
 /// The agents to install for.
-fn choose(cx: &Cx, o: &Options, cfg: &Config, sp: &mut Spinner) -> R<List> {
+fn choose(cx: &Cx, o: &Options, cfg: &Config, caller: Option<&'static str>, sp: &mut Spinner) -> R<List> {
     let ok = |l: List| -> List { l.into_iter().filter(|a| cfg.allows(a.id)).collect() };
+    let universal: List = agents::all().iter().filter(|a| a.in_universal_list()).collect();
+    if let Some(id) = caller.filter(|_| o.agents.as_ref().is_none_or(Vec::is_empty)) {
+        let mut l: List = agents::find(id).into_iter().collect();
+        l.extend(universal);
+        js::unique(&mut l);
+        let l = ok(l);
+        if l.is_empty() { ui::error(ui::format_error(&crate::remove::no_agents())); return Err(Error::exit(1)) }
+        return Ok(l);
+    }
     let named = o.agents.clone().or_else(|| cfg.list("agents.default").filter(|l| !l.is_empty()));
     if let Some(l) = named.filter(|l| !l.is_empty()) {
         if l.iter().any(|a| a == "*") { let all = ok(agents::all().iter().collect()); ui::info(format!("Installing to all {} agents", all.len())); return Ok(all) }
@@ -492,8 +499,7 @@ fn choose(cx: &Cx, o: &Options, cfg: &Config, sp: &mut Spinner) -> R<List> {
     }
     sp.start("Loading agents…");
     let found = ok(agents::detected(cx));
-    sp.stop(format!("{} agents", agents::all().len()));
-    let universal: List = agents::all().iter().filter(|a| a.in_universal_list()).collect();
+    if found.len() > 1 { sp.stop(format!("Detected {} agents: {}", found.len(), some_of(&found.iter().map(|a| a.name.to_string()).collect::<Vec<_>>(), 5))) } else { sp.clear() }
     if found.is_empty() && o.yes { ui::info("Installing to universal agents"); return Ok(ok(universal)) }
     if found.len() == 1 || o.yes { let mut l = found; l.extend(ok(universal)); js::unique(&mut l); return Ok(l) }
     let others: List = ok(agents::all().iter().filter(|a| !a.universal()).collect()).into_iter().filter(|a| found.is_empty() || found.contains(a)).collect();

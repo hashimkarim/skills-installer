@@ -9,6 +9,6 @@
 
 {DIM}Publishing:{RESET}
   {DIM}GitHub:{RESET}  Push to a repo, then {TEXT}skills add <owner>/<repo>{RESET}
-  {DIM}URL:{RESET}     Host the file, then {TEXT}skills add https://example.com/{PATH}{RESET}
+  {DIM}URL:{RESET}     Host the file, then {TEXT}skills add https://example.com/{URL}{RESET}
 
 Browse existing skills for inspiration at {TEXT}https://skills.sh/{RESET}

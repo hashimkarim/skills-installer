@@ -22,7 +22,7 @@ impl Request {
     pub fn locked(&self, e: &Json) -> bool { let text = |k: &str| e.get(k).and_then(Json::as_str); e.get("via").is_some() && text("source") == Some(&record::project_source(&self.source)) && text("ref") == self.source.git_ref.as_deref() }
 }
 #[derive(Default)]
-pub struct Found { pub skills: Vec<Shipped>, pub remote: Vec<Request>, pub warnings: Vec<Error>, pub errors: Vec<Error> }
+pub struct Found { pub skills: Vec<Shipped>, pub remote: Vec<Request>, pub warnings: Vec<Error>, pub errors: Vec<Error>, /** A package.json couldn't be read, so some skills may be missing. */ pub incomplete: bool }
 
 struct Npm { package: String, skills: Vec<String> }
 /// `parseSkillsField`.
@@ -52,11 +52,19 @@ fn field(cx: &Cx, list: &[Json], by: &str) -> R<(Vec<Npm>, Vec<(Source, Vec<Stri
 }
 
 fn manifest(text: &str) -> Result<Obj, &'static str> { match json::parse(text) { None => Err("invalid JSON"), Some(Json::Obj(o)) => Ok(o), Some(_) => Err("expected a JSON object") } }
-fn package_json(dir: &str) -> Option<Obj> { manifest(&read_text(&join!(dir, "package.json")).ok()?).ok() }
+fn unreadable(path: &str, why: &str) -> Error { coded!(SKILLS_INVALID_PACKAGE_JSON, "Cannot load {}: {}", crate::discover::sanitize_metadata(path), crate::discover::sanitize_metadata(why)).fix("Fix package.json or reinstall the package; previously synced skills are kept until it can be read") }
+/// `readPackageJsonOrRecord`: None when there is none, or it can't be read, which is kept in `bad`.
+fn package_json(dir: &str, bad: &mut Vec<(String, Error)>) -> Option<Obj> {
+    let path = join!(dir, "package.json");
+    let why = match read_text(&path) { Ok(t) => match manifest(&t) { Ok(p) => return Some(p), Err(why) => why.to_string() }, Err(e) if e.is("ENOENT") => return None, Err(e) if e.code.is_empty() => "could not read file".into(), Err(e) => format!("could not read file ({})", e.code) };
+    let e = unreadable(&path, &why);
+    match bad.iter_mut().find(|(p, _)| *p == path) { Some(x) => x.1 = e, None => bad.push((path, e)) }
+    None
+}
 /// `readRootPackageJson`.
 fn root_manifest(cwd: &str) -> Result<Option<Obj>, Error> {
     let path = join!(cwd, "package.json");
-    let no = |why: String| coded!(SKILLS_INVALID_ROOT_PACKAGE_JSON, "Cannot load {}: {}", crate::discover::sanitize_metadata(&path), crate::discover::sanitize_metadata(&why));
+    let no = |why: String| unreadable(&path, &why);
     let unread = |e: &std::io::Error| no(format!("could not read file ({})", crate::fs::said(e, "open", &path).code));
     match std::fs::symlink_metadata(&path) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(unread(&e)), Ok(_) => {} }
     if let Err(e) = std::fs::canonicalize(&path) { return Err(unread(&e)) }
@@ -67,8 +75,8 @@ fn root_manifest(cwd: &str) -> Result<Option<Obj>, Error> {
 }
 
 /// `discoverPackageSkills`.
-fn in_package(cx: &Cx, dir: &str, package: &str, depth: usize) -> Vec<Shipped> {
-    let Some(pkg) = package_json(dir) else { return vec![] };
+fn in_package(cx: &Cx, dir: &str, package: &str, depth: usize, bad: &mut Vec<(String, Error)>) -> Vec<Shipped> {
+    let Some(pkg) = package_json(dir, bad) else { return vec![] };
     let version = pkg.str("version").filter(|v| !v.is_empty()).map(String::from);
     let of = |skill: Skill, md: String| Shipped { skill, package: package.into(), version: version.clone(), md, depth, via: None };
     if find_skill_md(dir).is_some() && let Some(s) = parse_skill_md(&join!(dir, "SKILL.md"), cx.internal(), false) { return vec![of(s, "SKILL.md".into())] }
@@ -126,17 +134,18 @@ fn walk(dir: &str, segs: &[&str], out: &mut Vec<String>) {
 pub fn find(cx: &Cx, recursive: bool) -> R<Found> {
     let mut out = Found::default();
     let root = match root_manifest(&cx.cwd) { Ok(Some(p)) => p, Ok(None) => return Ok(out), Err(e) => { out.errors.push(e); return Ok(out) } };
+    let mut bad: Vec<(String, Error)> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut add = |l: Vec<Shipped>, out: &mut Found| for s in l { let at = real(&s.skill.path).unwrap_or_else(|| s.skill.path.clone()); if !seen.contains(&at) { seen.push(at); out.skills.push(s) } };
     struct Project { name: String, dir: String, pkg: Obj, depth: usize }
     let mut projects = vec![Project { name: ".".into(), dir: cx.cwd.clone(), pkg: root.clone(), depth: 0 }];
-    if recursive { for d in workspaces(&cx.cwd, &root) { if let Some(p) = package_json(&d) { projects.push(Project { name: p.str("name").map_or_else(|| relative(&cx.cwd, &d).replace(SEP, "/"), String::from), dir: d, pkg: p, depth: 1 }) } } }
+    if recursive { for d in workspaces(&cx.cwd, &root) { if let Some(p) = package_json(&d, &mut bad) { projects.push(Project { name: p.str("name").map_or_else(|| relative(&cx.cwd, &d).replace(SEP, "/"), String::from), dir: d, pkg: p, depth: 1 }) } } }
     let mut declarers: Vec<(String, String, usize)> = Vec::new();
     for p in &projects {
         let mut names: Vec<String> = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].iter().filter_map(|k| p.pkg.get(k)?.as_obj()).flat_map(|o| o.keys().cloned().collect::<Vec<_>>()).collect();
         js::unique(&mut names);
         let there: Vec<(String, String)> = names.into_iter().filter_map(|n| installed(&p.dir, &n).map(|d| (n, d))).collect();
-        add(there.iter().flat_map(|(n, d)| in_package(cx, d, n, p.depth)).collect(), &mut out);
+        add(there.iter().flat_map(|(n, d)| in_package(cx, d, n, p.depth, &mut bad)).collect(), &mut out);
         declarers.push((p.name.clone(), p.dir.clone(), p.depth));
         declarers.extend(there.into_iter().map(|(n, d)| (n, d, p.depth + 1)));
     }
@@ -148,7 +157,7 @@ pub fn find(cx: &Cx, recursive: bool) -> R<Found> {
         let Some(at) = real(&dir).filter(|d| !visited.contains(d)) else { continue };
         visited.push(at.clone());
         let top = name == ".";
-        let pkg = if top { Some(root.clone()) } else { package_json(&at) };
+        let pkg = if top { Some(root.clone()) } else { package_json(&dir, &mut bad) };
         let Some(raw) = pkg.as_ref().and_then(|p| p.get("skills")) else { continue };
         let Some(list) = raw.as_arr() else { if top { out.errors.push(coded!(SKILLS_PACKAGE_SKILLS_NOT_ARRAY, "package.json: \"skills\" must be an array")) } continue };
         let (npm, remote, mut problems) = field(cx, list, &name)?;
@@ -160,11 +169,13 @@ pub fn find(cx: &Cx, recursive: bool) -> R<Found> {
         }
         for n in npm {
             let Some(d) = installed(&at, &n.package) else { problems.push(coded!(SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM, "{name}: cannot resolve \"npm:{}\"; is it a dependency?", n.package)); continue };
-            let l = in_package(cx, &d, &n.package, depth).into_iter().filter(|s| n.skills.is_empty() || n.skills.contains(&basename(&s.skill.path)) || n.skills.contains(&folder_name(&s.skill.name))).map(|s| Shipped { via: Some(name.clone()), ..s }).collect();
+            let l = in_package(cx, &d, &n.package, depth, &mut bad).into_iter().filter(|s| n.skills.is_empty() || n.skills.contains(&basename(&s.skill.path)) || n.skills.contains(&folder_name(&s.skill.name))).map(|s| Shipped { via: Some(name.clone()), ..s }).collect();
             add(l, &mut out);
             declarers.push((n.package, d, depth + 1));
         }
         if top { out.errors.append(&mut problems) } else { out.warnings.append(&mut problems) }
     }
+    out.incomplete = !bad.is_empty();
+    out.warnings.extend(bad.into_iter().map(|(_, e)| e));
     Ok(out)
 }

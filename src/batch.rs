@@ -19,8 +19,8 @@ use crate::{locks, obj};
 
 /// A source, and the skills wanted from it.
 #[derive(Clone)]
-pub struct Ask { pub source: Source, pub skills: Vec<String>, pub full_depth: Option<bool>, pub internal: Option<bool>, pub duplicates: bool, pub submodules: Option<Submodules>, pub known: Vec<String> }
-impl Ask { pub fn new(source: Source, skills: Vec<String>) -> Self { Ask { source, skills, full_depth: None, internal: None, duplicates: false, submodules: None, known: vec![] } } }
+pub struct Ask { pub source: Source, pub skills: Vec<String>, pub full_depth: Option<bool>, pub internal: Option<bool>, pub duplicates: bool, pub submodules: Option<Submodules>, /** The SKILL.md files wanted, by path. */ pub skill_paths: Vec<String> }
+impl Ask { pub fn new(source: Source, skills: Vec<String>) -> Self { Ask { source, skills, full_depth: None, internal: None, duplicates: false, submodules: None, skill_paths: vec![] } } }
 pub struct Fetched { pub source: Source, pub got: R<Resolved> }
 
 /// `fetchSource`.
@@ -28,7 +28,7 @@ pub fn fetch(cx: &Cx, a: &Ask, shared: Option<&(dyn Fn() -> R<Arc<Checkout>> + S
     let internal = a.internal.unwrap_or(!a.skills.is_empty());
     let got = (|| {
         if a.source.kind == Kind::WellKnown && let Some(r) = site(cx, &a.source.url, internal)? { return Ok(r) }
-        resolve(cx, &a.source, &Want { internal, full_depth: a.full_depth, names: &a.skills, duplicates: a.duplicates, submodules: a.submodules, known: &a.known, shared, say_limited, ..Want::default() }, &mut Spinner::silent())
+        resolve(cx, &a.source, &Want { internal, full_depth: a.full_depth, names: &a.skills, duplicates: a.duplicates, submodules: a.submodules, skill_paths: &a.skill_paths, shared, say_limited, ..Want::default() }, &mut Spinner::silent())
     })();
     Fetched { source: a.source.clone(), got }
 }
@@ -79,22 +79,26 @@ pub fn install(cx: &Cx, f: &Fetched, skills: &[String], p: &Placement, pick: Opt
 }
 
 /// `installFromSource`: put in the project and recorded; with `frozen`, checked against that lock instead.
-pub struct Project<'a> { pub skills: &'a [String], pub placement: Placement<'a>, pub pick: Option<Pick<'a>>, pub frozen: Option<&'a Json>, pub via: Option<&'a str>, pub mode: Option<&'a str> }
-pub struct Installed { pub installed: Vec<String>, pub failed: Vec<String>, pub error: Option<String> }
+pub struct Project<'a> { pub skills: &'a [String], pub placement: Placement<'a>, pub pick: Option<Pick<'a>>, pub frozen: Option<&'a Json>, pub via: Option<&'a dyn Fn(&str) -> Option<String>>, /** Eve's subagents, as the lock has them. */ pub subs: Option<&'a [String]>, /** Whether the lock is written here, rather than by the caller. */ pub record: bool }
+pub struct Installed { pub installed: Vec<String>, pub failed: Vec<String>, pub error: Option<String>, pub entries: Vec<(String, Obj)> }
 pub fn install_project(cx: &Cx, f: &Fetched, o: &Project) -> Installed {
     let entry = |h: &str| -> Obj { obj! { "computedHash" => h } };
     let pick = |l: Vec<Skill>| -> R<Vec<Skill>> {
         let l = match o.pick { Some(p) => p(l)?, None => l };
         let Some(lock) = o.frozen else { return Ok(l) };
         let mut changes = Vec::new();
-        for s in l.iter().filter(|s| s.site.is_none()) { changes.extend(locks::change_reason(lock, &s.name, &entry(&record::hash(s, None)?))) }
+        for s in l.iter().filter(|s| s.site.is_none() || !o.placement.targets.is_empty()) { changes.extend(locks::change_reason(lock, &s.name, &entry(&record::hash(s, None)?))) }
         if changes.is_empty() { Ok(l) } else { Err(Error::from(locks::frozen_error(&changes))) }
     };
-    let out = install(cx, f, o.skills, &o.placement, Some(&pick));
-    let mut error = out.error;
+    let mut out = install(cx, f, o.skills, &o.placement, Some(&pick));
+    let (mut error, mut entries) = (out.error.take(), vec![]);
     if let Some(lock) = o.frozen {
         let changes: Vec<String> = out.installed.iter().filter_map(|p| locks::change_reason(lock, &p.skill.name, &entry(&p.hash))).collect();
         if !changes.is_empty() { error = Some(locks::frozen_error(&changes)) }
-    } else if let Ok(g) = &f.got && !out.installed.is_empty() && let Err(e) = record::project(cx, &f.source, g, &out.installed, Extra { via: o.via, mode: o.mode }) { error = Some(e.msg) }
-    Installed { installed: out.installed.iter().map(|p| p.skill.name.clone()).collect(), failed: out.failed, error }
+    } else if let Ok(g) = &f.got && !out.installed.is_empty() {
+        if let Some(subs) = o.subs.filter(|l| !l.is_empty()) { for p in &mut out.installed { p.subagents = Some(subs.to_vec()) } }
+        entries = record::project_entries(&f.source, g, &out.installed, Extra { via: o.via, mode: None });
+        if o.record && let Err(e) = locks::add_local(&cx.cwd, std::mem::take(&mut entries)) { error = Some(e.msg) }
+    }
+    Installed { entries, installed: out.installed.iter().map(|p| p.skill.name.clone()).collect(), failed: out.failed, error }
 }

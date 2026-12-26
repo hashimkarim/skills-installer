@@ -6,6 +6,7 @@ use std::io::IsTerminal;
 use std::time::Duration;
 
 use crate::term::{Event, Key, Keys};
+use crate::output::some_of;
 use crate::ui::{self, or, pc, st, BAR};
 
 /// `process.stdin.isTTY`.
@@ -247,6 +248,8 @@ pub struct Locked { pub title: String, pub items: Vec<Item>, pub hidden: usize }
 pub struct Search {
     pub message: String,
     pub items: Vec<Item>,
+    /// What each item stands for, when some are the same one twice: chosen together, and given back once.
+    pub same: Vec<usize>,
     pub max_visible: usize,
     pub initial: Vec<usize>,
     pub required: bool,
@@ -257,7 +260,7 @@ pub struct Search {
     pub groups: bool,
     pub select_all: bool,
 }
-impl Default for Search { fn default() -> Self { Search { message: String::new(), items: vec![], max_visible: 8, initial: vec![], required: false, locked: None, searchable: true, detail: false, summary: true, groups: false, select_all: false } } }
+impl Default for Search { fn default() -> Self { Search { message: String::new(), items: vec![], same: vec![], max_visible: 8, initial: vec![], required: false, locked: None, searchable: true, detail: false, summary: true, groups: false, select_all: false } } }
 
 fn approx(s: &str) -> usize { s.chars().filter(|c| *c != '\0').map(|c| if (c as u32) < 0x20000 && ui::wide(c) { 2 } else { 1 }).sum() }
 fn frame_rows(lines: &[String], columns: usize) -> usize { lines.iter().map(|l| approx(&ui::strip(l)).div_ceil(columns.max(1)).max(1)).sum() }
@@ -284,7 +287,7 @@ fn detail_lines(detail: &str, width: usize, most: usize) -> Vec<String> {
 #[derive(Clone)]
 enum Row { Group { name: String, items: Vec<usize>, collapsed: bool }, Item(usize) }
 
-struct List { o: Search, query: String, at: usize, on: Vec<usize>, collapsed: Vec<String>, height: usize }
+struct List { o: Search, query: String, at: usize, on: Vec<usize>, collapsed: Vec<String>, height: usize, wrong: bool }
 impl List {
     fn hits<'a>(&self, items: &'a [Item]) -> Vec<(usize, &'a Item)> {
         let q = self.query.to_lowercase();
@@ -307,10 +310,22 @@ impl List {
     }
     fn all_row(&self) -> usize { usize::from(self.o.select_all && !self.o.items.is_empty()) }
     fn folds(&self) -> bool { self.o.groups && self.query.is_empty() }
+    fn id(&self, i: usize) -> usize { self.o.same.get(i).copied().unwrap_or(i) }
+    fn has(&self, i: usize) -> bool { self.on.contains(&self.id(i)) }
+    /// `distinctItems`.
+    fn distinct(&self) -> Vec<usize> { let mut seen = Vec::new(); (0..self.o.items.len()).filter(|i| { let id = self.id(*i); let new = !seen.contains(&id); if new { seen.push(id) } new }).collect() }
     /// All of them turned on, or off when they already were.
-    fn flip(&mut self, items: &[usize]) { let off = items.iter().all(|i| self.on.contains(i)); for i in items { if off { self.on.retain(|x| x != i) } else if !self.on.contains(i) { self.on.push(*i) } } }
-    fn labels(&self) -> Vec<&str> { self.o.locked.iter().flat_map(|l| &l.items).chain(self.o.items.iter().enumerate().filter(|(i, _)| self.on.contains(i)).map(|(_, x)| x)).map(|i| i.label.as_str()).collect() }
-    fn mark(&self, items: &[usize]) -> String { match items.iter().filter(|i| self.on.contains(i)).count() { n if n == items.len() => pc::green("●"), 0 => pc::dim("○"), _ => pc::yellow("◐") } }
+    fn flip(&mut self, items: &[usize]) { let off = items.iter().all(|i| self.has(*i)); for i in items { let id = self.id(*i); if off { self.on.retain(|x| *x != id) } else if !self.on.contains(&id) { self.on.push(id) } } }
+    fn labels(&self) -> Vec<String> { self.distinct().into_iter().filter(|i| self.has(*i)).map(|i| self.o.items[i].label.clone()).collect() }
+    fn locked(&self) -> Option<&Locked> { self.o.locked.as_ref().filter(|l| !l.items.is_empty()) }
+    /// `formatSelectionSummary`.
+    fn chosen(&self) -> String {
+        let more = some_of(&self.labels(), 5);
+        let Some(l) = self.locked() else { return more };
+        let always = if l.hidden > 0 { format!("{} ({})", crate::re!(r"\s*\([^)]*\)\s*$").replace(&l.title, ""), l.items.len() + l.hidden) } else { some_of(&l.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>(), 3) };
+        if more.is_empty() { always } else { format!("{always} + {more}") }
+    }
+    fn mark(&self, items: &[usize]) -> String { match items.iter().filter(|i| self.has(**i)).count() { n if n == items.len() => pc::green("●"), 0 => pc::dim("○"), _ => pc::yellow("◐") } }
 
     fn body(&self, side: &str, rows: &[Row], limit: usize) -> Vec<String> {
         let hits = self.hits(&self.o.items);
@@ -321,6 +336,9 @@ impl List {
         let at = self.at as i64 - self.all_row() as i64;
         let from = (at - limit as i64 / 2).min(rows.len() as i64 - limit as i64).max(0) as usize;
         let end = rows.len().min(from + limit);
+        let labels: Vec<&Item> = rows[from..end].iter().filter_map(|r| if let Row::Item(n) = r { Some(&self.o.items[*n]) } else { None }).collect();
+        let hinted = |x: &Item| x.hint.clone().filter(|h| !h.is_empty());
+        let column = if labels.iter().any(|x| hinted(x).is_some()) { labels.iter().map(|x| approx(&x.label)).max().unwrap_or(0).min(32) } else { 0 };
         let mut out = Vec::new();
         for (i, row) in rows.iter().enumerate().take(end).skip(from) {
             let here = i as i64 == at;
@@ -331,8 +349,8 @@ impl List {
                     let x = &self.o.items[*n];
                     let last = |g: &String| hits.iter().rfind(|h| h.1.group.as_ref() == Some(g)).is_some_and(|h| h.0 == *n);
                     let tree = x.group.as_ref().filter(|g| self.o.groups && !g.is_empty()).map_or(String::new(), |g| format!("{} ", pc::dim(if last(g) { "└─" } else { "├─" })));
-                    let hint = x.hint.as_ref().filter(|h| !h.is_empty()).map_or(String::new(), |h| pc::dim(format!(" ({h})")));
-                    out.push(format!("{side} {arrow} {tree}{} {}{hint}", if self.on.contains(n) { pc::green("●") } else { pc::dim("○") }, if here { pc::underline(&x.label) } else { x.label.clone() }));
+                    let hint = hinted(x).map_or(String::new(), |h| format!("{}{}", " ".repeat((column + 2).saturating_sub(approx(&x.label)).max(2)), pc::dim(h)));
+                    out.push(format!("{side} {arrow} {tree}{} {}{hint}", if self.has(*n) { pc::green("●") } else { pc::dim("○") }, if here { pc::underline(&x.label) } else { x.label.clone() }));
                 }
             }
         }
@@ -343,46 +361,47 @@ impl List {
     fn foot(&self, side: &str, rows: &[Row], columns: usize, detail: bool, summary: bool) -> Vec<String> {
         let mut out = Vec::new();
         if detail {
-            let text = if self.all_row() == 1 && self.at == 0 { format!("Select or clear all {} skills.", self.o.items.len()) } else {
+            let text = if self.all_row() == 1 && self.at == 0 { format!("Select or clear all {} skills.", self.distinct().len()) } else {
                 match rows.get(self.at.wrapping_sub(self.all_row())) { Some(Row::Group { name, items, .. }) => format!("Select all {} skills in {name}.", items.len()), Some(Row::Item(i)) => self.o.items[*i].detail.clone().unwrap_or_default(), None => String::new() }
             };
-            out.extend([side.to_string(), format!("{side}  {}", pc::dim("Description"))]);
+            out.push(side.into());
             out.extend(detail_lines(&text, columns.saturating_sub(5).max(1), 2).into_iter().map(|l| format!("{side}  {}", pc::dim(l))));
         }
         if summary {
             let l = self.labels();
-            out.push(side.into());
-            out.push(match l.len() { 0 => format!("{side}  {}", pc::dim("Selected: (none)")), n => format!("{side}  {} {}{}", pc::green("Selected:"), l[..n.min(3)].join(", "), if n > 3 { format!(" +{} more", n - 3) } else { String::new() }) });
+            if let Some(k) = self.locked() {
+                let more = if l.is_empty() { String::new() } else { format!(" + {} selected", l.len()) };
+                out.extend([side.to_string(), format!("{side}  {}", pc::dim(format!("{} universal{more}", k.items.len() + k.hidden)))]);
+            } else if !l.is_empty() { out.extend([side.to_string(), format!("{side}  {} {}", pc::green("Selected:"), some_of(&l, 3))]) }
         }
-        if !self.o.searchable { out.extend([side.to_string(), format!("{side}  {}", pc::dim("↑↓ move, ←→ collapse/expand, space select, enter confirm"))]) }
-        out.push(pc::dim("└"));
+        out.push(if self.wrong { format!("{}  {}", pc::yellow("└"), pc::yellow("Select at least one option")) } else {
+            let (fold, all) = (if !self.o.searchable || self.folds() { "←→ collapse/expand · " } else { "" }, if self.o.searchable { "ctrl+a all · " } else { "" });
+            format!("{}  {}", pc::cyan("└"), pc::dim(format!("↑↓ move · {fold}space toggle · {all}enter confirm")))
+        });
         out
     }
     fn draw(&mut self, state: State) {
-        let (side, rule) = (pc::dim(BAR), pc::dim("─"));
+        let live = matches!(state, State::Active | State::Error);
+        let (side, rule) = (if !live { pc::dim(BAR) } else if self.wrong { pc::yellow(BAR) } else { pc::cyan(BAR) }, pc::dim("─"));
         let columns = ui::columns();
-        let mut out = vec![format!("{}  {}", match state { State::Active | State::Error => pc::green("◆"), State::Cancel => pc::red("■"), State::Submit => pc::green("◇") }, pc::bold(&self.o.message))];
+        let mut out = vec![format!("{}  {}", match state { _ if live && self.wrong => pc::yellow("▲"), State::Active | State::Error => pc::cyan("◆"), State::Cancel => pc::red("■"), State::Submit => pc::green("◇") }, pc::bold(&self.o.message))];
         match state {
-            State::Submit => out.push(format!("{side}  {}", pc::dim(self.labels().join(", ")))),
+            State::Submit => out.push(format!("{side}  {}", pc::dim(self.chosen()))),
             State::Cancel => out.push(format!("{side}  {}", pc::strike(pc::dim("Cancelled")))),
             _ => {
-                if let Some(l) = self.o.locked.as_ref().filter(|l| !l.items.is_empty()) {
-                    out.push(side.clone());
-                    out.push(format!("{side}  {rule}{rule} {} {} {}", pc::bold(&l.title), pc::dim("── always included"), rule.repeat(12)));
-                    out.extend(l.items.iter().map(|i| format!("{side}    {} {}", pc::green("•"), pc::bold(&i.label))));
-                    if l.hidden > 0 { out.push(format!("{side}    {}", pc::dim(format!("…and {} more", l.hidden)))) }
-                    out.push(side.clone());
-                    out.push(format!("{side}  {rule}{rule} {} {}", pc::bold("Additional agents"), rule.repeat(29)));
+                if let Some(l) = self.locked() {
+                    let shown: Vec<&str> = l.items.iter().take(2).map(|i| i.label.as_str()).collect();
+                    let more = l.items.len() + l.hidden - shown.len();
+                    out.push(format!("{side}  {} {} {}", pc::green("●"), pc::dim(&l.title), pc::dim(format!("· {}{}", shown.join(", "), if more > 0 { format!(" +{more} more") } else { String::new() }))));
                 }
                 if self.o.searchable {
-                    out.push(format!("{side}  {} {}{}", pc::dim("Search:"), self.query, pc::inverse(" ")));
-                    out.push(format!("{side}  {}", pc::dim(if self.folds() { "↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm" } else { "↑↓ move, space select, ctrl+a select all, enter confirm" })));
+                    out.push(format!("{side}  {} {}", pc::dim("Search:"), if self.query.is_empty() { format!("{}{}", pc::inverse("T"), pc::dim("ype to filter…")) } else { format!("{}{}", self.query, pc::inverse(" ")) }));
                     out.push(side.clone());
                 }
                 if self.all_row() == 1 {
-                    let every: Vec<usize> = (0..self.o.items.len()).collect();
+                    let every = self.distinct();
                     let here = self.at == 0;
-                    out.push(format!("{side} {} {} {} {}", if here { pc::cyan("❯") } else { " ".into() }, self.mark(&every), if here { pc::underline(pc::bold("Select All")) } else { pc::bold("Select All") }, pc::dim(format!("({}/{})", self.on.len(), every.len()))));
+                    out.push(format!("{side} {} {} {} {}", if here { pc::cyan("❯") } else { " ".into() }, self.mark(&every), if here { pc::underline(pc::bold("Select All")) } else { pc::bold("Select All") }, pc::dim(format!("({}/{})", self.labels().len(), every.len()))));
                     out.push(format!("{side}   {}", rule.repeat(36)));
                 }
                 let rows = self.rows();
@@ -407,19 +426,20 @@ impl List {
         self.height = frame_rows(&out, columns);
     }
 }
-/// `searchMultiselect`: the positions chosen, in the order they were.
+/// `searchMultiselect`: the positions chosen, or what `same` calls them, in the order they were.
 pub fn search(o: Search) -> Option<Vec<usize>> {
     let mut keys = Keys::new(Duration::from_millis(500));
-    let mut l = List { on: o.initial.clone(), o, query: String::new(), at: 0, collapsed: vec![], height: 0 };
+    let mut l = List { on: o.initial.clone(), o, query: String::new(), at: 0, collapsed: vec![], height: 0, wrong: false };
     if keys.ended() { l.draw(State::Cancel); return None }
     l.draw(State::Active);
     loop {
         let k = match keys.next() { Event::Key(k) => k, Event::Resized => continue, Event::End => { l.draw(State::Cancel); return None } };
         let rows = l.rows();
         let row = rows.get(l.at.wrapping_sub(l.all_row()));
+        l.wrong = k.name == "return" && l.o.required && l.on.is_empty() && l.locked().is_none();
         match k.name.as_str() {
             "return" => {
-                if l.o.required && l.on.is_empty() && l.o.locked.as_ref().is_none_or(|x| x.items.is_empty()) { continue }
+                if l.wrong { l.draw(State::Error); continue }
                 l.draw(State::Submit);
                 return Some(l.on);
             }
@@ -444,7 +464,7 @@ pub fn search(o: Search) -> Option<Vec<usize>> {
             },
             "a" if k.ctrl => { let every: Vec<usize> = l.hits(&l.o.items).iter().map(|h| h.0).collect(); l.flip(&every) }
             "backspace" => { l.query.pop(); l.at = 0 }
-            _ if l.o.searchable && !k.ctrl && !k.meta && k.seq.encode_utf16().count() == 1 => { l.query.push_str(&k.seq); l.at = 0 }
+            _ if l.o.searchable && !k.ctrl && !k.meta && !k.seq.is_empty() && !k.seq.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) => { l.query.push_str(&k.seq); l.at = 0 }
             _ => continue,
         }
         l.draw(State::Active);

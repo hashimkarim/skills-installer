@@ -44,7 +44,7 @@ describe("add", { concurrency: 8 }, () => {
   for (const repo of ["o/safe", "o/mixed", "o/part", "o/empty", "o/down", "o/odd", "o/hidden", "vercel-labs/snap"]) for (const more of [[], ["--json"], ["-q"]]) run("", ["add", repo, "-g", "-y", ...more]);
   for (const more of [["-s", "one"], ["--bypass-audit"], ["--audit"], ["--audit", "--bypass-audit"], ["-l"], ["-s", "two", "--rename", "deux"], ["--no-telemetry"], ["--no-telemetry", "--audit"]]) run("", ["add", "o/mixed", "-g", "-y", ...more]);
   run("in colour", ["add", "o/mixed", "-g", "-y"], { env: { FORCE_COLOR: "1" } });
-  run("shown", ["add", "o/mixed", "-g", "-y"], { says: /Critical Risk[\s\S]*Review before installing/ });
+  run("shown", ["add", "o/mixed", "-g", "-y"], { says: /Security Risk Assessments[\s\S]*Critical[\s\S]*Review before installing/ });
   run("with telemetry off", ["add", "o/mixed", "-g", "-y"], { env: { DISABLE_TELEMETRY: "1" } });
   run("with telemetry off", ["add", "o/mixed", "-g", "-y", "--audit"], { env: { DO_NOT_TRACK: "1" } });
   run("with telemetry not off", ["add", "o/mixed", "-g", "-y"], { env: { DISABLE_TELEMETRY: "false", DO_NOT_TRACK: " 0 " } });

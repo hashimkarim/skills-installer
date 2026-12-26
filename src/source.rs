@@ -4,10 +4,11 @@
 
 use std::fs;
 use std::io::Read;
+use std::sync::Mutex;
 
 use crate::fetch::{self, Fetcher};
 use crate::fs::R;
-use crate::git::{self, Submodules};
+use crate::git::{self, Origin, Submodules};
 use crate::json::Json;
 use crate::parse::{Kind, Source};
 use crate::run::Env;
@@ -22,7 +23,12 @@ impl Tree { pub fn sha(&self) -> &str { self.json.get("sha").and_then(Json::as_s
 pub fn tree(f: &Fetcher, host: &str, repo: &str, git_ref: Option<&str>) -> Option<Tree> {
     let refs: Vec<&str> = git_ref.filter(|r| !r.is_empty()).map_or_else(|| vec!["HEAD", "main", "master"], |r| vec![r]);
     let ends: Vec<String> = refs.iter().map(|r| fetch::tree_end(repo, r)).collect();
-    f.api(host, repo, &ends, |j, i| (j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()).then(|| Tree { json: j.clone(), branch: refs[i].into() })).ok()
+    f.api(host, repo, &ends, |j, i| whole_tree(j).map(|whole| whole.then(|| Tree { json: j.clone(), branch: refs[i].into() }))).ok().flatten()
+}
+/// `parseRepoTree`: whether GitHub gave all of the tree; None when it is no tree.
+pub fn whole_tree(j: &Json) -> Option<bool> {
+    if j.get("truncated").is_some_and(|t| *t != Json::Bool(false) && *t != Json::Null) { return Some(false) }
+    (j.get("sha").and_then(Json::as_str).is_some() && j.get("tree").and_then(Json::as_arr).is_some()).then_some(true)
 }
 
 /// The newest commit on a branch, and its tree.
@@ -40,13 +46,28 @@ pub fn commit_of(f: &Fetcher, host: &str, repo: &str, tree: &Tree) -> Option<Str
 }
 
 /// A source's files in a temp folder, and the commit they are at.
-pub struct Checkout { /** Kept so that the folder is. */ _scratch: Scratch, pub root: String, pub commit: Option<String> }
-/// A git source fetched: cloned by git, or a GitHub repo's tarball when there is no git to run.
+pub struct Checkout {
+    /** Kept so that the folder is. */ _scratch: Scratch,
+    pub root: String,
+    pub commit: Option<String>,
+    /// How git was run for it; None when it is a tarball.
+    pub origin: Option<Origin>,
+    /// Held while skills are looked for in it.
+    pub modules: Mutex<Modules>,
+}
+/// Which of a clone's submodules were fetched, and whether fetching failed.
+#[derive(Default)]
+pub struct Modules { pub fetched: Vec<String>, pub failed: bool }
+impl Checkout {
+    /// `fetchSubmodules`: all of them; one that doesn't come is a warning.
+    pub fn with_submodules(self) -> Self { if let Some(o) = &self.origin { o.fetch_submodules(&self.root, None, true); } self }
+}
+/// A git source fetched, without its submodules: cloned by git, or a GitHub repo's tarball when there is no git to run.
 pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R<Checkout> {
     let git_ref = s.git_ref.as_deref();
     if !f.stand_in() && (s.kind != Kind::Github || git::available(env)) {
-        let scratch = git::clone(&s.url, git_ref, s.subpath.as_deref(), submodules, env)?;
-        return Ok(Checkout { root: scratch.0.clone(), commit: git::head(&scratch.0, env), _scratch: scratch });
+        let (scratch, origin) = git::clone(&s.url, git_ref, s.subpath.as_deref(), submodules, env)?;
+        return Ok(Checkout { root: scratch.0.clone(), commit: git::head(&scratch.0, env), _scratch: scratch, origin: Some(origin), modules: Mutex::default() });
     }
     let Some(repo) = s.owner_repo().filter(|r| crate::pat::repo(r)) else { bail!("Failed to clone {}: it names no GitHub repo", s.url) };
     let commit = match git_ref {
@@ -54,7 +75,7 @@ pub fn checkout(f: &Fetcher, s: &Source, submodules: Submodules, env: &Env) -> R
         r => match newest(f, "github.com", &repo, r) { Some((sha, _)) => sha.to_lowercase(), None => bail!("Failed to clone {}: GitHub gave no commit for {}. Installing git may help", s.url, r.unwrap_or("its default branch")) },
     };
     let (scratch, root) = download(f, &repo, &commit)?;
-    Ok(Checkout { _scratch: scratch, root, commit: Some(commit) })
+    Ok(Checkout { _scratch: scratch, root, commit: Some(commit), origin: None, modules: Mutex::default() })
 }
 
 /// A scratch folder that is removed when dropped, as the tool cleans its clone.

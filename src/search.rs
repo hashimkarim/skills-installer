@@ -11,6 +11,10 @@ use crate::{coded, js, ui};
 /// The longest a search may take: the tool itself waits for as long as it lasts.
 const TIME: Duration = Duration::from_secs(300);
 
+const NOT_JSON: &str = "NOT_JSON";
+/// `formatSearchFailure`.
+pub fn failure(e: &crate::fs::Error) -> crate::fs::Error { if e.is("SKILLS_SEARCH_FAILED") { e.clone() } else { coded!(SKILLS_SEARCH_FAILED, "Could not search for skills: {}", if e.is(NOT_JSON) { "Invalid search response" } else { "Search request failed" }) } }
+
 /// A skill skills.sh knows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit { pub name: String, /** Its page: the address after skills.sh/. */ pub slug: String, /** The repo or site it is in; may be empty. */ pub source: String, /** None: skills.sh didn't say. */ pub installs: Option<f64> }
@@ -20,6 +24,9 @@ pub fn base(cx: &Cx) -> String { let b = sanitize_metadata(cx.env.get("SKILLS_AP
 /// `normalizeSearchOwner`.
 pub fn owner(v: &str) -> Option<String> { Some(js::trim(v).to_lowercase()).filter(|o| crate::re!(r"^[a-z0-9][a-z0-9-]{0,38}$").is_match(o)) }
 
+/// Where a skill is: what skills.sh said, or else its page without the last part.
+fn site(slug: String, source: String) -> Hit { let source = if source.is_empty() { slug.rsplit_once('/').map_or("", |x| x.0).into() } else { source }; Hit { name: String::new(), slug, source, installs: None } }
+
 /// `fetchSearchMatches`.
 pub fn exact(cx: &Cx, query: &str, owner: Option<&str>) -> R<Vec<Hit>> {
     let mut q = url::form_urlencoded::Serializer::new(String::new());
@@ -28,9 +35,9 @@ pub fn exact(cx: &Cx, query: &str, owner: Option<&str>) -> R<Vec<Hit>> {
     let res = cx.f.site(&format!("{}/api/search?{}", base(cx), q.finish()), &[], TIME, 64 << 20).map_err(|e| e.said())?;
     if !res.ok() { return Err(coded!(SKILLS_SEARCH_FAILED, "Could not search for skills: HTTP {}", res.status)) }
     let odd = || crate::fs::Error::from("skills.sh's answer can't be read");
-    let body = crate::json::parse(&res.text()).ok_or_else(odd)?;
+    let body = crate::json::parse(&res.text()).ok_or_else(|| crate::fs::Error::new(NOT_JSON, "skills.sh's answer isn't JSON"))?;
     let text = |s: &Json, k: &str| s.get(k).and_then(Json::as_str).map(sanitize_metadata);
-    body.get("skills").and_then(Json::as_arr).ok_or_else(odd)?.iter().map(|s| Ok(Hit { name: text(s, "name").ok_or_else(odd)?, slug: text(s, "id").ok_or_else(odd)?, source: text(s, "source").unwrap_or_default(), installs: s.get("installs").and_then(Json::as_num) })).collect()
+    body.get("skills").and_then(Json::as_arr).ok_or_else(odd)?.iter().map(|s| Ok(Hit { name: text(s, "name").ok_or_else(odd)?, installs: s.get("installs").and_then(Json::as_num), ..site(text(s, "id").ok_or_else(odd)?, text(s, "source").unwrap_or_default()) })).collect()
 }
 
 /// `searchRankedSkills`: the skills that match every word, how many those are, and after them the ones that

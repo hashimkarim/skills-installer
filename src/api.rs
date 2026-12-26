@@ -302,7 +302,7 @@ fn open(cx: &Cx, input: &str, git_ref: Option<&str>, s: &Settled, asked: &[Strin
         let path = path_of(&f, &k);
         match skills.iter_mut().find(|x| x.name == k.display()) {
             Some(first) => first.duplicates.extend(path),
-            None => { skills.push(SkillInfo { name: k.display().into(), description: k.description.clone(), path, duplicates: vec![], plugin_name: k.plugin_name.clone().filter(|p| !p.is_empty()), metadata: k.metadata.as_ref().filter(|_| k.site.is_none()).and_then(Json::as_obj).cloned() }); kept.push(k) }
+            None => { skills.push(SkillInfo { name: k.display().into(), description: k.description.clone(), path, duplicates: vec![], plugin_name: k.plugin_names.first().filter(|p| !p.is_empty()).cloned(), metadata: k.metadata.as_ref().filter(|_| k.site.is_none()).and_then(Json::as_obj).cloned() }); kept.push(k) }
         }
     }
     if let Ok(g) = &mut f.got { g.skills = kept }
@@ -370,15 +370,16 @@ pub fn install_skills<'a>(source: impl Into<InstallFrom<'a>>, o: &InstallOptions
     if matches!(source, InstallFrom::Source(_)) && o.git_ref.is_some() { return Err(wrong("ref", "used with a source string; pass it to resolveSource() instead")) }
     o.base.heard(|| {
         let cx = context(&o.base, &s)?;
-        if s.scope == Scope::Project && s.lockfile { locks::read_local(&cx.cwd)?; }
+        let lock = if !s.lockfile { Json::Obj(Obj::new()) } else if s.scope.global() { locks::read_global(&cx)? } else { locks::read_local(&cx.cwd)? };
+        let locked: Vec<&str> = locks::skills(&lock).keys().map(String::as_str).collect();
         o.base.go_on()?;
         match source {
-            InstallFrom::Text(t) => install(&cx, &open(&cx, t, o.git_ref.as_deref(), &s, o.skills.as_deref().unwrap_or(&[]), &o.base)?, &s, o),
-            InstallFrom::Source(f) => install(&cx, f, &s, o),
+            InstallFrom::Text(t) => install(&cx, &open(&cx, t, o.git_ref.as_deref(), &s, o.skills.as_deref().unwrap_or(&[]), &o.base)?, &s, &locked, o),
+            InstallFrom::Source(f) => install(&cx, f, &s, &locked, o),
         }
     })
 }
-fn install(cx: &Cx, from: &SkillSource, s: &Settled, o: &InstallOptions) -> R<InstallResult> {
+fn install(cx: &Cx, from: &SkillSource, s: &Settled, locked: &[&str], o: &InstallOptions) -> R<InstallResult> {
     let f = &from.fetched;
     let found = f.got.as_ref().map_err(Clone::clone)?;
     let all = &found.skills;
@@ -410,7 +411,7 @@ fn install(cx: &Cx, from: &SkillSource, s: &Settled, o: &InstallOptions) -> R<In
         }
     }
     let mut result = InstallResult { source: from.source.clone(), installed: vec![], skipped: vec![], failed: vec![] };
-    if skills.is_empty() { o.base.say(Progress::InstallStart { skills: 0, agents: 0 }); o.base.say(Progress::InstallDone { installed: 0, failed: 0 }); return Ok(result) }
+    if skills.is_empty() { o.base.go_on()?; o.base.say(Progress::InstallStart { skills: 0, agents: 0 }); o.base.go_on()?; o.base.say(Progress::InstallDone { installed: 0, failed: 0 }); return Ok(result) }
     if s.duplicates == Duplicates::Error {
         let l: Vec<String> = from.skills.iter().filter(|i| !i.duplicates.is_empty() && selected.iter().any(|k| k.name == i.name)).map(|i| format!("\n  - {}: {}", i.name, std::iter::once(i.path.as_deref().unwrap_or("?")).chain(i.duplicates.iter().map(String::as_str)).collect::<Vec<_>>().join(", "))).collect();
         if !l.is_empty() { return Err(coded!(SKILLS_DUPLICATE_SKILL_NAME, "Several folders declare the same skill name:{}", l.concat()).fix("Select another skill, or install with duplicates: 'first'.")) }
@@ -420,9 +421,10 @@ fn install(cx: &Cx, from: &SkillSource, s: &Settled, o: &InstallOptions) -> R<In
         for k in &skills { for at in links(f, k)? { l += &format!("\n  - {}: {at}", k.display()) } }
         if !l.is_empty() { return Err(coded!(SKILLS_SKILL_CONTAINS_SYMLINKS, "Skills contain symlinks:{l}").fix("Remove the symlinks from the source, or install with symlinks: 'follow'.")) }
     }
+    place::check_names(skills.iter().map(Skill::display), locked.iter().copied())?;
     let global = s.scope.global();
     let named = o.agents.as_ref().or(s.agents.default.as_ref());
-    let mut candidates: Vec<&'static Agent> = match named { Some(l) => l.iter().filter_map(|n| agents::find(n)).collect(), None => targets::automatic(cx, !global) };
+    let mut candidates: Vec<&'static Agent> = match named { Some(l) => l.iter().filter_map(|n| agents::find(n)).collect(), None => targets::automatic(cx, !global, &Config::default()) };
     js::unique(&mut candidates);
     let mut to: Vec<Target> = Vec::new();
     for a in candidates {
@@ -432,6 +434,7 @@ fn install(cx: &Cx, from: &SkillSource, s: &Settled, o: &InstallOptions) -> R<In
     if to.is_empty() { return Err(remove::no_agents()) }
     o.base.go_on()?;
     o.base.say(Progress::InstallStart { skills: skills.len(), agents: to.len() });
+    o.base.go_on()?;
     let mode = match s.mode { InstallMode::Auto => place::default_mode(cx, &to, global), InstallMode::Copy => Mode::Copy, InstallMode::Symlink => Mode::Symlink };
     let creates_root = |a: &Agent| named.is_some_and(|l| l.iter().any(|n| n == a.id));
     let done = place::install(cx, &skills, &Placement { global, targets: to, mode, creates_root: &creates_root, skip: &place::no_skip })?;
@@ -445,8 +448,6 @@ fn install(cx: &Cx, from: &SkillSource, s: &Settled, o: &InstallOptions) -> R<In
     let put = record::installed(&skills, &done)?;
     if s.lockfile && !put.is_empty() {
         let mode = (s.mode == InstallMode::Copy).then_some("copy");
-        // A website's entry in the global lock doesn't say how it was installed.
-        let mode = mode.filter(|_| !(global && put[0].skill.site.is_some()));
         let r = if global { record::global_or(cx, &f.source, found, &put.iter().map(|p| p.skill.clone()).collect::<Vec<_>>(), mode, &|_, e| Err(e)) } else { record::project(cx, &f.source, found, &put, Extra { via: None, mode }) };
         r.map_err(|e| coded!(SKILLS_LOCK_WRITE_FAILED, "Skills were installed but the lock file could not be updated: {}", e.msg))?;
     }
@@ -566,14 +567,17 @@ pub fn remove_skills(names: &[String], o: &RemoveOptions) -> R<RemoveResult> {
         let lock = if global { locks::read_global(&cx)? } else { locks::read_local(&cx.cwd)? };
         let locked = locks::skills(&lock);
         let mut out = RemoveResult::default();
-        let mut selected = if names.iter().any(|n| n == "*") {
-            let keys: Vec<String> = locked.keys().cloned().collect();
-            if let Some(w) = remove::untracked(&there, &keys) { ui::warn(&w) }
+        let keys: Vec<String> = locked.keys().cloned().collect();
+        let every = names.iter().any(|n| n == "*");
+        let mut selected = if every {
             remove::meant(&keys, &there, locked, true)
         } else {
             out.not_found = names.iter().filter(|n| remove::meant(std::slice::from_ref(n), &there, locked, true).is_empty()).cloned().collect();
             remove::meant(names, &there, locked, true)
         };
+        place::check_names(selected.iter().map(String::as_str), keys.iter().map(String::as_str))?;
+        remove::other_scope(&cx, &selected, global)?;
+        if every && let Some(w) = remove::untracked(&there, &keys) { ui::warn(&w) }
         if !global {
             let l = remove::tracked_globally(&cx, &selected)?;
             selected.retain(|k| !l.contains(k));
@@ -614,7 +618,6 @@ pub fn search_skills(query: &str, o: &SearchOptions) -> R<Vec<SkillSearchHit>> {
     let (l, exact) = o.base.heard(|| search::ranked(query, &|q| search::exact(&cx, q, owner.as_deref()))).map_err(|e| if e.is("SKILLS_SEARCH_FAILED") { e } else { coded!(SKILLS_SEARCH_FAILED, "Could not search for skills: {}", e.msg) })?;
     o.base.go_on()?;
     Ok(l.into_iter().take(limit).enumerate().map(|(i, h)| {
-        let from = if h.source.is_empty() { h.slug.rsplit_once('/').map_or("", |x| x.0) } else { &h.source };
-        SkillSearchHit { source: format!("{from}@{}", h.name), exact: i < exact, installs: h.installs, url: (!h.slug.is_empty()).then(|| format!("https://skills.sh/{}", h.slug)), name: h.name }
+        SkillSearchHit { source: format!("{}@{}", h.source, h.name), exact: i < exact, installs: h.installs, url: (!h.slug.is_empty()).then(|| format!("https://skills.sh/{}", h.slug)), name: h.name }
     }).collect())
 }

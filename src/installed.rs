@@ -107,7 +107,7 @@ pub fn list(cx: &Cx, scope: Option<bool>, only: Option<&[String]>, each: &mut dy
             each(&dir, Some(&skill.name));
             let (mut has, mut readers) = (Vec::new(), Vec::new());
             match &s.agents {
-                Some(l) => { has.push(l[0]); readers = l.clone() }
+                Some(l) => { has.extend(l.iter().filter(|a| check.contains(a))); if has.is_empty() { has.push(l[0]) } readers = l.clone() }
                 None => {
                     if let Some(n) = &named { readers = n.clone() }
                     let loose: String = crate::re!(r"[/\\:\x00]").replace_all(&crate::re!(r"\s+").replace_all(&skill.name.to_lowercase(), "-"), "").into();

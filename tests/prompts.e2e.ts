@@ -93,7 +93,8 @@ describe("add", { concurrency: 6 }, () => {
   ask("with find-skills there", ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/skills/find-skills/SKILL.md": skillMd("find-skills") }) });
   ask("globally, as copies", ["add", "o/lone"], [[SCOPE, DOWN], ["", ENTER], [AGENTS_Q, ENTER], [MODE, DOWN], ["", ENTER], [GO, ENTER]], { prepare: settled });
   ask("other agents, searched for", ["add", "o/lone"], [[SCOPE, ENTER], [AGENTS_Q, DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", UP], ["", "c"], ["", "u"], ["", "r"], ["", SPACE], ["", "zzz"], ["", BACK], ["", "\x15"], ["", BACK + BACK + BACK + BACK + BACK], ["", "\x01"], ["", "\x01"], ["", SPACE], ["", ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
-  ask("with the agents chosen last time", ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ["windsurf", "roo", "nope"] }) }) });
+  ask("with the agents chosen last time", ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ["windsurf", "claude-code", "nope"] }) }) });
+  ask("with only agents of the shared folder chosen last time", ["add", "o/lone"], [[SCOPE, ENTER], [AGENTS_Q, ENTER], [GO, ENTER]], { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ["windsurf", "roo", "nope"] }) }) });
   ask("", ["add", "o/lone", "-g"], [[AGENTS_Q, ENTER], [MODE, ENTER], [GO, "n"]], { prepare: settled });
   ask("", ["add", "o/lone", "-p", "--copy"], [[AGENTS_Q, ENTER], [GO, LEFT], ["", ENTER]], { prepare: settled });
   ask("", ["add", "o/lone", "-a", "claude-code"], [[SCOPE, ENTER], [GO, ENTER]], { prepare: settled });

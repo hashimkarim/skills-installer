@@ -132,6 +132,14 @@ pub fn parse(text: &str) -> Result<Doc, String> { let (doc, wrong, _) = parse_al
 /// The same, with the line that is wrong.
 pub fn parse_pretty(text: &str) -> Result<Doc, String> { let (doc, wrong, starts) = parse_all(text); wrong.first().map_or(Ok(doc), |w| Err(w.pretty(text, &starts))) }
 
+/// Where a key's value is in a text, in bytes, however wrong the rest of it is.
+pub fn place_of(text: &str, key: &str) -> Option<(usize, usize)> {
+    let (doc, ..) = parse_all(text);
+    let [from, to, _] = doc.contents?.get(key)?.range;
+    let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    Some((byte(from), byte(to)))
+}
+
 impl Doc {
     /// `toJS`: plain data. `most` is how often aliases may repeat what they name.
     pub fn data(&self, most: usize) -> Result<Json, String> { self.contents.as_ref().map_or(Ok(Json::Null), |n| { let mut a = Aliases { seen: Vec::new(), most }; a.data(n) }) }

@@ -6,7 +6,7 @@ use crate::fs::{Error, R};
 use crate::prompt::NobodyThere;
 use crate::run::Env;
 use crate::ui::{self, sgr};
-use crate::{add, aliases, coded, config_command, find, init, install, list, remove, sync, telemetry, update, use_command};
+use crate::{add, aliases, coded, config_command, find, init, install, list, migrate, remove, sync, telemetry, update, use_command};
 
 fn painted(text: &str) -> String {
     let mut t = text.to_string();
@@ -80,11 +80,9 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
         "aliases" => aliases::run(cx, rest),
         "find" | "search" | "f" | "s" => {
             let (o, errors) = find::parse(rest);
-            if errors.is_empty() {
-                config(cx, rest, false, false, None)?;
-                if person { logo(); ui::line("") }
-            }
-            find::run(cx, &o, &errors)
+            let c = if errors.is_empty() { config(cx, rest, false, false, None)? } else { Config::default() };
+            if errors.is_empty() && person { logo(); ui::line("") }
+            find::run(cx, &o, &errors, &c)
         }
         "init" => {
             let name = init::parse(rest)?;
@@ -104,6 +102,7 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
             if person { logo() }
             sync::run(cx, &mut o, &c)
         }
+        "migrate" => { let c = config(cx, rest, false, false, None)?; migrate::run(cx, rest, &c) }
         "check" | "update" | "upgrade" => {
             let has = |f: &str| rest.iter().any(|a| a == f);
             let audit = if has("--audit") { Some(true) } else if has("--bypass-audit") { Some(false) } else { None };

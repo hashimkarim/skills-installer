@@ -36,6 +36,7 @@ mod library;
 mod lineage;
 mod list;
 mod locks;
+mod migrate;
 mod notion;
 mod output;
 mod parse;
@@ -76,4 +77,4 @@ pub use run::Env;
 pub fn is_source(repo: &str, pin: &str) -> bool { pat::repo(repo) && pat::commit(pin) }
 
 /// The release of the skills CLI this version matches.
-pub const MATCHES: &str = "1.11.0";
+pub const MATCHES: &str = "1.12.2";

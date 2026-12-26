@@ -1,6 +1,7 @@
 //! `skills update` and `skills check` (the update chunk).
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 use crate::args::{flag, flag_s, opt, Opt, Takes};
 use crate::batch::{self, Ask, Fetched};
@@ -20,13 +21,13 @@ use crate::source::{self, Checkout, Tree};
 use crate::ui::{self, sgr};
 use crate::{agents, blob, coded, git, installed, join, locks, obj, prune, remove, telemetry, wellknown};
 
-const SPEC: [Opt; 10] = [flag_s("global", 'g'), flag_s("project", 'p'), flag_s("yes", 'y'), flag("prune"), flag("discover"), flag("bypass-audit"), flag("audit"), flag("no-telemetry"), flag("no-config"), opt("source", Takes::Single("a skill source"))];
+const SPEC: [Opt; 11] = [flag_s("global", 'g'), flag_s("project", 'p'), flag_s("yes", 'y'), flag("prune"), flag("discover"), flag("bypass-audit"), flag("audit"), flag("no-telemetry"), flag("no-config"), flag("json"), opt("source", Takes::Single("a skill source"))];
 #[derive(Default, Clone)]
-pub struct Options { pub global: bool, pub project: bool, pub yes: bool, pub prune: bool, pub discover: bool, pub no_audit: bool, pub source: Option<String>, pub skills: Option<Vec<String>>, pub check: bool }
+pub struct Options { pub global: bool, pub project: bool, pub yes: bool, pub prune: bool, pub discover: bool, pub no_audit: bool, pub source: Option<String>, pub skills: Option<Vec<String>>, pub check: bool, pub json: bool }
 /// `parseUpdateOptions`.
 pub fn parse(args: &[String]) -> R<Options> {
     let p = crate::args::parse(args, &SPEC, false).check()?;
-    Ok(Options { global: p.has("global"), project: p.has("project"), yes: p.has("yes"), prune: p.has("prune"), discover: p.has("discover"), no_audit: p.has("bypass-audit"), source: p.last("source").filter(|s| !s.is_empty()), skills: (!p.words.is_empty()).then_some(p.words), check: false })
+    Ok(Options { global: p.has("global"), project: p.has("project"), yes: p.has("yes"), prune: p.has("prune"), discover: p.has("discover"), no_audit: p.has("bypass-audit"), source: p.last("source").filter(|s| !s.is_empty()), skills: (!p.words.is_empty()).then(|| p.words.clone()), check: false, json: p.has("json") })
 }
 
 fn reset() -> String { sgr("0") }
@@ -43,6 +44,21 @@ fn ends(e: &Error) -> bool { e.exits().is_some() }
 
 /// `matchesSkillFilter`.
 fn wanted(name: &str, only: Option<&[String]>) -> bool { only.is_none_or(|l| l.is_empty() || l.iter().any(|n| n.to_lowercase() == name.to_lowercase())) }
+/// `withLockedSkillNames`: a skill named by its folder is meant too, when only one has that folder.
+fn by_locked_name(o: &Options, lock: &Obj) -> Options {
+    let skills = o.skills.as_ref().map(|l| l.iter().map(|n| {
+        if lock.keys().any(|k| wanted(k, Some(std::slice::from_ref(n)))) { return n.clone() }
+        let folder: String = unicode_normalization::UnicodeNormalization::nfc(n.to_lowercase().as_str()).collect();
+        let mut hits = lock.keys().filter(|k| folder_name(k) == folder);
+        match (hits.next(), hits.next()) { (Some(one), None) => one.clone(), _ => n.clone() }
+    }).collect());
+    Options { skills, ..o.clone() }
+}
+/// `sanitizeJsonSource`: None for an address that may hold a secret.
+fn safe_source(s: &str) -> Option<String> {
+    let secret = url::Url::parse(s).is_ok_and(|u| !u.username().is_empty() || u.password().is_some_and(|p| !p.is_empty()) || u.query().is_some_and(|q| !q.is_empty()) || u.fragment().is_some_and(|f| !f.is_empty()));
+    (!secret).then(|| s.into())
+}
 fn mode_of(e: &Json) -> Option<Mode> { match text(e, "installMode") { Some("copy") => Some(Mode::Copy), Some("symlink") => Some(Mode::Symlink), Some("link") => Some(Mode::Link), _ => None } }
 fn subs_of(e: &Json, global: bool) -> Option<Vec<String>> { if global { return None } e.get("subagents").and_then(Json::as_arr).map(|l| l.iter().filter_map(Json::as_str).map(String::from).collect()) }
 /// `asLockedSkill`: under the name it was installed as.
@@ -88,7 +104,12 @@ fn print_skipped(l: &[One]) {
     let from = |x: &One| { let url = x.entry.get("sourceUrl").and_then(Json::as_str).unwrap_or("undefined"); lineage::with_ref(if text(&x.entry, "sourceType") == Some("well-known") { url.split("/.well-known/").next().unwrap_or(url) } else { url }, text(&x.entry, "ref")) };
     for (source, g) in grouped(l, from) {
         ui::line(&format!("  {} {} {}", plain("•"), g.iter().map(|x| sanitize_metadata(&x.name)).collect::<Vec<_>>().join(", "), dimmed(&format!("({})", skip_reason(&g[0].entry)))));
-        ui::line(&format!("    {}To update: {}", sgr("38;5;102"), plain(&format!("skills add {source} -g -y"))));
+        let (commands, left) = lineage::again(&source, &g.iter().map(|x| (x.name.as_str(), &x.entry)).collect::<Vec<_>>(), true);
+        for c in &commands { ui::line(&format!("    {}To update: {}", sgr("38;5;102"), plain(c))) }
+        if !left.is_empty() {
+            let which = if commands.is_empty() { String::new() } else { format!(" {}", left.iter().map(|n| sanitize_metadata(n)).collect::<Vec<_>>().join(", ")) };
+            ui::line(&format!("    {}", dimmed(&format!("To update: reinstall{which} manually; the source or skill name cannot be safely represented as a command."))));
+        }
     }
 }
 /// `printLegacyProjectSkills`.
@@ -99,7 +120,10 @@ fn print_legacy(l: &[One]) {
     for x in l {
         ui::line(&format!("  {} {}", plain("•"), sanitize_metadata(&x.name)));
         match lineage::project_source(&x.entry, None) {
-            Some(s) => ui::line(&format!("    {}To refresh: {}", sgr("38;5;102"), plain(&format!("skills add {s} -y")))),
+            Some(s) => match lineage::again(&s, &[(&x.name, &x.entry)], false).0.first() {
+                Some(c) => ui::line(&format!("    {}To refresh: {}", sgr("38;5;102"), plain(c))),
+                None => ui::line(&format!("    {}", dimmed("To refresh: reinstall manually; the source or skill name cannot be safely represented as a command."))),
+            },
             None => ui::line(&format!("    {}", dimmed("To refresh: reinstall using the original full Git URL; this lock entry only has an ambiguous shorthand."))),
         }
     }
@@ -111,12 +135,12 @@ fn grouped<T: Clone>(l: &[T], key: impl Fn(&T) -> String) -> Vec<(String, Vec<T>
 }
 
 /// A skill found in a source, by its path there.
-struct At { skill: Skill, path: String }
+pub struct At { pub skill: Skill, pub path: String }
 /// `resolveSkillLocations`: where each locked skill is now.
 #[derive(Default)]
-struct Moved { gone: Vec<String>, unclear: Vec<String>, at: Vec<(String, String)> }
+pub struct Moved { pub gone: Vec<String>, pub unclear: Vec<String>, pub at: Vec<(String, String)> }
 impl Moved { fn of(&self, name: &str) -> Option<&str> { self.at.iter().find(|(n, _)| n == name).map(|(_, p)| p.as_str()) } }
-fn locate(names: &[String], lock: &Obj, found: &[At]) -> Moved {
+pub fn locate(names: &[String], lock: &Obj, found: &[At]) -> Moved {
     let mut m = Moved::default();
     let all: Vec<(String, String)> = found.iter().map(|f| (discover::normalize_name(&f.skill.name), lineage::tidy(&f.path))).collect();
     for n in names {
@@ -141,15 +165,23 @@ fn in_tree(paths: &[&str], path: &str) -> Option<String> {
 fn blobs(t: &Tree) -> Vec<&str> { t.json.get("tree").and_then(Json::as_arr).unwrap_or(&[]).iter().filter(|e| text(e, "type") == Some("blob")).filter_map(|e| text(e, "path")).collect() }
 
 /// `discoverCloneSkills`.
-fn all_in(cx: &Cx, root: &str, paths: &[String]) -> R<Vec<At>> {
+fn all_in(cx: &Cx, root: &str, paths: &[String], check_locked: bool) -> R<Vec<At>> {
     let known: Vec<String> = paths.iter().map(|p| dirname(p)).collect();
     let l = discover::discover(cx, root, None, &discover::Options { full_depth: true, duplicates: true, known: &known, ..discover::Options::default() })?;
     let top = real(root).ok_or_else(|| Error::from("the clone went"))?;
-    Ok(l.into_iter().filter(|s| skill_within(&top, &s.path, &s.skill_md)).map(|s| located(root, s)).collect())
+    let mut l: Vec<At> = l.into_iter().filter(|s| skill_within(&top, &s.path, &s.skill_md)).map(|s| located(root, s)).collect();
+    for p in paths.iter().filter(|_| check_locked).map(|p| lineage::tidy(p)) {
+        if l.iter().any(|a| a.path == p) || basename(&p).to_lowercase() != "skill.md" { continue }
+        let file = join!(root, p);
+        if !discover::contained(root, &file) || !skill_within(&top, &dirname(&file), &basename(&file)) { continue }
+        if l.iter().any(|a| a.path.to_lowercase() == p.to_lowercase() && real(&join!(root, a.path)) == real(&file)) { continue }
+        if let Some(s) = discover::parse_skill_md(&file, true, false) { l.push(At { path: p, ..located(root, s) }) }
+    }
+    Ok(l)
 }
 fn located(root: &str, mut s: Skill) -> At { s.link_root = Some(root.into()); At { path: download_path(root, &s.path, &s.skill_md), skill: s } }
 /// `readLockedSkills`: just the locked ones, when each is where the lock says.
-fn locked_in(cx: &Cx, root: &str, lock: &Obj, names: &[String]) -> Option<Vec<At>> {
+fn locked_in(root: &str, lock: &Obj, names: &[String]) -> Option<Vec<At>> {
     let top = real(root)?;
     let mut mds = Vec::new();
     for n in names {
@@ -166,7 +198,7 @@ fn locked_in(cx: &Cx, root: &str, lock: &Obj, names: &[String]) -> Option<Vec<At
         if !skill_within(&top, &dirname(&md), &basename(&md)) { return None }
         mds.push(md);
     }
-    let all: Vec<Option<Skill>> = mds.iter().map(|m| discover::parse_skill_md(m, cx.internal(), false)).collect();
+    let all: Vec<Option<Skill>> = mds.iter().map(|m| discover::parse_skill_md(m, true, false)).collect();
     all.into_iter().map(|s| s.map(|s| located(root, s))).collect()
 }
 /// `findRestorableProjectSkill`: the skill an install at that commit would give.
@@ -177,7 +209,7 @@ fn restorable(cx: &Cx, root: &str, name: &str, e: &Json, commit: &str) -> Option
     let back = parse::source(&lineage::project_source(e, Some(commit))?, &cx.cwd, &cx.env, None).ok()?;
     if back.git_ref.as_deref() != Some(commit) { return None }
     let own = source_name(e, name).to_string();
-    let got = batch::fetch(cx, &Ask::new(Source { kind: Kind::Local, url: root.into(), git_ref: None, subpath: back.subpath, skill: None }, vec![own.clone()]), None, false).got.ok()?;
+    let got = batch::fetch(cx, &Ask::new(Source { kind: Kind::Local, url: root.into(), git_ref: None, subpath: lineage::subpath(e).or(back.subpath), skill: None }, vec![own.clone()]), None, false).got.ok()?;
     match discover::select(&got.skills, std::slice::from_ref(&own))[..] { [s] if s.name == own && join!(s.path, s.skill_md) == md => { let mut s = s.clone(); s.link_root = Some(root.into()); Some(s) } _ => None }
 }
 
@@ -193,7 +225,7 @@ pub fn pin(cx: &Cx, names: &[String]) -> R<usize> {
     let pins = ui::each_of(cx.fetches(), &groups, |(_, g)| {
         let mut out: Vec<(String, Json, String)> = Vec::new();
         let first = &g[0].entry;
-        let Some(c) = lineage::clone_url(first).and_then(|u| source::checkout(&cx.f, &lineage::repo(first, &u), cx.submodules, &cx.env).ok()) else { return out };
+        let Some(c) = lineage::clone_url(first).and_then(|u| source::checkout(&cx.f, &lineage::repo(first, &u), cx.submodules, &cx.env).ok()).map(Checkout::with_submodules) else { return out };
         let Some(commit) = &c.commit else { return out };
         for x in g {
             let k = folder_name(&x.name);
@@ -208,18 +240,50 @@ pub fn pin(cx: &Cx, names: &[String]) -> R<usize> {
 }
 
 /// A source looked at.
-enum Look { Same, Tree(Tree), Clone(Checkout, Option<&'static str>), NoUrl, Failed }
+enum Look { Same, /** GitHub's tree, and the hash of its top folder where a clone was needed to tell. */ Tree(Tree, Option<String>), Clone(Checkout, Option<&'static str>), NoUrl, Failed }
 /// Skills from one source, and every locked skill from it.
-struct Group { items: Vec<One>, locked: Vec<String>, clone: Option<String> }
+struct Group { items: Vec<One>, locked: Vec<String>, clone: Option<String>, /** GitHub's tree is enough. */ tree: bool, /** Some are locked by what is in them. */ by_content: bool }
 /// What came of one skill.
 struct Did { ok: bool, failed: Vec<String>, error: Option<String> }
+impl Did { fn why(&self) -> Option<String> { self.error.clone().or_else(|| Some(self.failed.join("; ")).filter(|f| !f.is_empty())).or(Some("Installation failed".into())) } }
+/// `isRootTreeLock`: a skill at the top of a repo, locked by the hash of that folder rather than by the commit.
+fn by_root_tree(e: &Json) -> bool { text(e, "skillPath").is_some_and(|p| p.eq_ignore_ascii_case("skill.md")) && text(e, "skillFolderHash").is_some_and(|h| crate::pat::sha(h) && text(e, "commit") != Some(h)) }
+/// `hasContentHash`.
+fn by_content(e: &Json) -> bool { text(e, "skillFolderHash").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) }
+/// What `--json` says of a skill.
+#[derive(Clone, Default)]
+struct Said { status: &'static str, detail: Option<String>, source: Option<String>, latest: Option<String>, compare: Option<String> }
+/// A global skill to install again. `outdated`: rather than missing.
+struct Due { one: One, hash: String, outdated: bool }
 fn did(l: &[Placed]) -> Did { Did { ok: l.iter().any(Placed::ok), failed: l.iter().filter_map(|r| Some(format!("{}: {}", r.agent(), r.error.as_ref()?))).collect(), error: None } }
 
 /// One scope being updated.
-struct Run<'a> { cx: &'a Cx, o: &'a Options, global: bool, ok: usize, failed: usize, outdated: usize }
-impl Run<'_> {
-    fn has_update(&mut self, name: &str, compare: Option<&str>) {
+struct Run<'a> { cx: &'a Cx, o: Options, cfg: &'a Config, global: bool, ok: usize, failed: usize, outdated: usize, updated: Vec<String>, said: Mutex<Vec<(String, Said)>> }
+impl<'a> Run<'a> {
+    fn new(cx: &'a Cx, o: &Options, cfg: &'a Config, global: bool) -> Self { Run { cx, o: o.clone(), cfg, global, ok: 0, failed: 0, outdated: 0, updated: vec![], said: Mutex::default() } }
+    /// `selectScopeSkills`.
+    fn selected(&self, o: &Options, all: &Obj) -> R<Vec<One>> {
+        let mut out = Vec::new();
+        for (n, e) in all.iter() {
+            if *e == Json::Null || !self.global && matches!(text(e, "sourceType"), Some("node_modules" | "local")) || !wanted(n, o.skills.as_deref()) || !lineage::matches(self.cx, e, o.source.as_deref())? { continue }
+            out.push(One { name: n.clone(), entry: e.clone() });
+        }
+        Ok(out)
+    }
+    /// `reportResult`; a failure stands.
+    fn note(&self, name: &str, s: Said) {
+        let mut l = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        match l.iter_mut().find(|(n, _)| n == name) { Some((_, was)) => if was.status != "failed" { *was = s }, None => l.push((name.into(), s)) }
+    }
+    fn skip(&self, name: &str, why: &str) { self.note(name, Said { status: "skipped", detail: Some(why.into()), ..Said::default() }) }
+    fn fail(&self, l: &[One], why: &str) { for x in l { self.note(&x.name, Said { status: "failed", detail: Some(why.into()), ..Said::default() }) } }
+    /// `reportOutdated`. `changed`: rather than missing here.
+    fn has_update(&mut self, name: &str, changed: bool, latest: Option<&str>, compare: Option<&str>) {
         self.outdated += 1;
+        if self.o.json {
+            self.note(name, Said { status: if changed { "outdated" } else { "missing" }, latest: latest.filter(|h| changed && !h.is_empty()).map(String::from), compare: compare.map(String::from), ..Said::default() });
+            return;
+        }
         say(format!("↑ {} has an update", sanitize_metadata(name)));
         if let Some(c) = compare { ui::line(&format!("  Repository changes: {c}")) }
     }
@@ -227,29 +291,31 @@ impl Run<'_> {
     fn report(&mut self, x: &One, d: &Did) {
         let name = sanitize_metadata(&x.name);
         for f in &d.failed { ui::line(&format!("  {}", dimmed(&format!("✗ {f}")))) }
-        if d.ok && d.error.is_none() { ui::line(&format!("  {} Updated {name}", plain("✓"))); self.ok += 1; telemetry::count_locked(self.cx, "update", &x.entry, &x.name, vec![]) } else {
+        if d.ok && d.error.is_none() { ui::line(&format!("  {} Updated {name}", plain("✓"))); self.ok += 1; self.updated.push(x.name.clone()); self.note(&x.name, Said { status: "updated", ..Said::default() }); telemetry::count_locked(self.cx, "update", &x.entry, &x.name, vec![]) } else {
             ui::line(&format!("  {}", dimmed(&format!("✗ Failed to update {name}{}", d.error.as_ref().map_or(String::new(), |e| format!(": {e}"))))));
             self.failed += 1;
+            self.note(&x.name, Said { status: "failed", detail: d.why(), ..Said::default() });
         }
     }
     /// `installFetchedSkill`.
     fn put(&self, places: &mut Places, f: &Fetched, x: &One) -> R<batch::Outcome> {
-        let p = places.of(self.cx, self.global, Some(&x.name), subs_of(&x.entry, self.global).as_deref(), mode_of(&x.entry))?;
+        let p = places.of(self.cx, self.cfg, self.global, Some(&x.name), subs_of(&x.entry, self.global).as_deref(), mode_of(&x.entry))?;
         say(format!("Updating {}…", sanitize_metadata(&x.name)));
         Ok(batch::install(self.cx, f, &[source_name(&x.entry, &x.name).to_string()], &p, Some(&|l| Ok(l.iter().map(|s| as_locked(s, &x.name, &x.entry)).collect()))))
     }
     fn lock(&self) -> R<Json> { if self.global { locks::read_global(self.cx) } else { locks::read_local(&self.cx.cwd) } }
-    fn record(&self, name: &str, e: Obj) -> R<()> { let l = vec![(name.to_string(), e)]; if self.global { locks::add_global(self.cx, l) } else { locks::add_local(&self.cx.cwd, l) } }
+    fn record(&self, name: &str, e: Obj) -> R<()> { let l = vec![(name.to_string(), e)]; if self.global { locks::add_global(self.cx, l) } else { locks::add_local(&self.cx.cwd, l).map(drop) } }
     fn on_disk(&self) -> BTreeSet<String> { installed::list(self.cx, Some(self.global), None, &mut |_, _| {}).into_iter().map(|s| s.name).collect() }
     /// `approveFlagged`.
-    fn approved(&self, flags: &[(usize, crate::audit::Flag)], at: usize, skills: &[Skill]) -> bool {
+    fn approved(&self, flags: &[(usize, crate::audit::Flag)], at: usize, skills: &[Skill]) -> R<bool> {
         let ask = |n: &str| format!("Install the update for {n} anyway?");
-        skills.iter().all(|s| {
-            let Some((_, f)) = flags.iter().find(|(i, f)| *i == at && f.name == s.name) else { return true };
-            let go = f.go_on(if !self.o.yes && prompt::tty() { Some(&ask) } else { None });
-            if !go { ui::line(&format!("  {}", dimmed(&format!("Skipped {}", sanitize_metadata(&s.name))))) }
-            go
-        })
+        for s in skills {
+            let Some((_, f)) = flags.iter().find(|(i, f)| *i == at && f.name == s.name) else { continue };
+            if f.go_on(if !self.o.yes && prompt::tty() && self.cx.caller().is_none() { Some(&ask) } else { None }, self.o.yes)? { continue }
+            ui::line(&format!("  {}", dimmed(&format!("Skipped {}", sanitize_metadata(&s.name)))));
+            return Ok(false);
+        }
+        Ok(true)
     }
     fn flags(&self, sources: &[(&Source, Vec<&Skill>)]) -> Vec<(usize, crate::audit::Flag)> { if self.o.no_audit || sources.is_empty() { vec![] } else { crate::audit::flags(self.cx, sources) } }
 
@@ -265,11 +331,12 @@ impl Run<'_> {
             if keep { l.push(n) }
         }
         if l.is_empty() { return Ok(()) }
+        for n in &l { self.skip(n, "Deleted upstream") }
         ui::line("");
-        ui::line(&format!("{} The following skills from {} appear to have been deleted upstream:", dimmed("Warning:"), dimmed(source)));
-        for n in &l { ui::line(&format!("  {} {n}", dimmed("•"))) }
+        ui::line(&format!("{} The following skills from {} appear to have been deleted upstream:", dimmed("Warning:"), dimmed(&sanitize_metadata(source))));
+        for n in &l { ui::line(&format!("  {} {}", dimmed("•"), sanitize_metadata(n))) }
         let take = |n: &str, strict: bool| -> R<()> {
-            ui::line(&format!("{} {}…", dimmed("Removing"), if strict { sanitize_metadata(n) } else { n.into() }));
+            ui::line(&format!("{} {}…", dimmed("Removing"), sanitize_metadata(n)));
             remove::run(self.cx, vec![n.into()], remove::Options { yes: true, global: Some(self.global), strict, ..remove::Options::default() }, &Config::default())
         };
         let tip = || if !self.global && checkout.is_some() { ui::line(&format!("  {} {}", dimmed("Tip: To remove verified deleted skills, run"), plain("skills update -p --prune"))) };
@@ -307,6 +374,7 @@ impl Run<'_> {
                 Err(e) => {
                     self.failed += items.len();
                     ui::line(&format!("  {}", dimmed(&format!("✗ Failed to check skills from {url}"))));
+                    self.fail(items, &if self.o.json && safe_source(url).is_none() { "Failed to check skill source".into() } else { e.as_ref().map_or_else(|| format!("Failed to check {url}"), ui::format_error) });
                     if let Some(e) = e { ui::line(&format!("    {}", ui::format_error(&e).replace('\n', "\n    "))) }
                     continue;
                 }
@@ -319,14 +387,15 @@ impl Run<'_> {
                 ui::line(&format!("    {}To install: {}", sgr("38;5;102"), plain(&format!("skills add {url} --skill {}{}", l.join(" "), if self.global { " -g" } else { "" }))));
             }
             if c.changed.is_empty() { continue }
-            if self.o.check { for n in &c.changed { self.has_update(n, None) } } else { todo.push((url, c.changed.iter().filter_map(|n| items.iter().find(|x| x.name == *n)).collect())) }
+            if self.o.check { for n in &c.changed { self.has_update(n, true, None, None) } } else { todo.push((url, c.changed.iter().filter_map(|n| items.iter().find(|x| x.name == *n)).collect())) }
         }
         let mut asks = Vec::new();
         for (url, l) in &todo { asks.push(Ask::new(parse::source(url, &cx.cwd, &cx.env, None)?, l.iter().map(|x| source_name(&x.entry, &x.name).to_string()).collect())) }
         let mut places = Places::default();
         for (f, (url, l)) in batch::fetch_all(cx, &asks).iter().zip(&todo) {
             for x in l {
-                let r = self.put(&mut places, f, x)?;
+                let mut r = self.put(&mut places, f, x)?;
+                if let Some(subs) = subs_of(&x.entry, self.global).filter(|s| !s.is_empty()) { for p in &mut r.installed { p.subagents = Some(subs.clone()) } }
                 if let Ok(g) = &f.got && !r.installed.is_empty() {
                     let mode = text(&x.entry, "installMode");
                     if self.global { record::global(cx, &Source { url: url.to_string(), ..f.source.clone() }, g, &r.installed.iter().map(|p| p.skill.clone()).collect::<Vec<_>>(), mode, false) } else { record::project(cx, &f.source, g, &r.installed, Extra { via: None, mode })? }
@@ -349,23 +418,25 @@ impl Run<'_> {
         let mut fine = 0;
         for (f, (url, g)) in got.iter().zip(&groups) {
             checking(url);
-            let r = match &f.got { Ok(r) => r, Err(e) => { self.failed += g.len(); ui::line(&format!("  {}", dimmed(&format!("✗ Failed to check skills from {url}: {}", e.msg)))); continue } };
+            let r = match &f.got { Ok(r) => r, Err(e) => { self.failed += g.len(); self.fail(g, if self.o.json && safe_source(url).is_none() { "Failed to check skill source" } else { &e.msg }); ui::line(&format!("  {}", dimmed(&format!("✗ Failed to check skills from {url}: {}", e.msg)))); continue } };
             let root = r.root.as_deref().unwrap_or("");
             let path = |s: &Skill| download_path(root, &s.path, &s.skill_md);
             for x in g {
                 let named: Vec<&Skill> = r.skills.iter().filter(|s| s.name == source_name(&x.entry, &x.name)).collect();
                 let Some(s) = named.iter().find(|s| Some(path(s).as_str()) == text(&x.entry, "skillPath")).or(named.first()) else {
                     self.failed += 1;
+                    self.fail(std::slice::from_ref(x), "No longer in this download");
                     ui::line(&format!("  {}", dimmed(&format!("✗ {} is no longer in this download", sanitize_metadata(&x.name)))));
                     continue;
                 };
                 let l = as_locked(s, &x.name, &x.entry);
                 let hash = record::hash(&l, None)?;
                 let field = if self.global { "skillFolderHash" } else { "computedHash" };
-                if text(&x.entry, field) == Some(hash.as_str()) && on_disk.contains(&x.name) { fine += 1; continue }
-                if self.o.check { self.has_update(&x.name, None); continue }
+                let changed = text(&x.entry, field) != Some(hash.as_str());
+                if !changed && on_disk.contains(&x.name) { fine += 1; continue }
+                if self.o.check { self.has_update(&x.name, changed, Some(&hash), None); continue }
                 say(format!("Updating {}…", sanitize_metadata(&x.name)));
-                let p = places.of(cx, self.global, Some(&x.name), subs_of(&x.entry, self.global).as_deref(), mode_of(&x.entry))?;
+                let p = places.of(cx, self.cfg, self.global, Some(&x.name), subs_of(&x.entry, self.global).as_deref(), mode_of(&x.entry))?;
                 let d = did(&place::install(cx, &[l], &p)?);
                 if d.ok { self.record(&x.name, entry(&x.entry).with("skillPath", path(s)).with(field, hash))? }
                 self.report(x, &d);
@@ -401,20 +472,30 @@ impl Run<'_> {
         if ways > 1 { return vec![] }
         let all = blob::md_paths(&t.json);
         let taken: Vec<String> = at.iter().map(|p| p.to_lowercase()).collect();
-        let has = |p: &str| taken.contains(&p.to_lowercase());
-        if all.iter().any(|p| p.eq_ignore_ascii_case("skill.md")) { return if has("skill.md") { vec![] } else { vec![String::new()] } }
         let parent = |p: &str| p.rsplit('/').nth(1).map(String::from);
-        let mut known: BTreeSet<String> = names.into_iter().chain(on_disk.iter().map(|n| folder_name(n))).chain(at.iter().filter_map(|p| parent(p)).map(|d| folder_name(&d))).collect();
-        let locked = blobs(t).contains(&"skills-lock.json");
-        let dirs = agents::project_dirs();
-        let mut out = Vec::new();
-        for p in all {
-            let p = p.replace('\\', "/");
-            if has(&p) || locked && dirs.iter().any(|d| p.starts_with(&format!("{d}/"))) { continue }
-            let name = parent(&p).unwrap_or_default();
-            if known.insert(folder_name(&name)) { out.push(name) }
+        let known: BTreeSet<String> = names.into_iter().chain(on_disk.iter().map(|n| folder_name(n))).chain(at.iter().filter_map(|p| parent(p)).map(|d| folder_name(&d))).collect();
+        let files: Vec<&Json> = t.json.get("tree").and_then(Json::as_arr).unwrap_or(&[]).iter().filter(|e| text(e, "type") == Some("blob")).collect();
+        let sha = |p: &str| files.iter().rev().find(|e| text(e, "path") == Some(p) && text(e, "mode") != Some("120000")).and_then(|e| text(e, "sha")).map(String::from);
+        let read = |l: &[(String, String)]| blob::read_tree(self.cx, text(e, "source").unwrap_or(""), &t.branch, l);
+        if let Some(top) = all.iter().find(|p| p.eq_ignore_ascii_case("skill.md")) {
+            if taken.iter().any(|p| p == "skill.md") { return vec![] }
+            let Some((name, internal)) = sha(top).and_then(|s| read(&[(top.clone(), s)]).pop()) else { return vec![] };
+            if !internal { return if known.contains(&folder_name(&name)) { vec![] } else { vec![name] } }
         }
-        out
+        let locked = files.iter().any(|e| text(e, "path") == Some("skills-lock.json"));
+        let dirs = agents::project_dirs();
+        let mut look = Vec::new();
+        for path in &all {
+            let p = path.replace('\\', "/");
+            let low = p.to_lowercase();
+            if low == "skill.md" || taken.contains(&low) || locked && dirs.iter().any(|d| p.starts_with(&format!("{d}/"))) || known.contains(&folder_name(&parent(&p).unwrap_or_default())) { continue }
+            let Some(s) = sha(path) else { continue };
+            look.push((p, s));
+            if look.len() >= 20 { break }
+        }
+        if look.is_empty() { return vec![] }
+        let open: Vec<String> = read(&look).into_iter().filter(|(_, internal)| !internal).map(|(n, _)| n).collect();
+        open.iter().filter(|n| { let k = folder_name(n); !known.contains(&k) && open.iter().filter(|o| folder_name(o) == k).count() == 1 }).cloned().collect()
     }
     /// `handleNewGitSkills`. Whether a tip was printed.
     fn new_skills(&mut self, c: &Checkout, e: &Json, source: &str, found: &[At], moved: &Moved, lock: &Obj, on_disk: &BTreeSet<String>) -> R<bool> {
@@ -437,7 +518,7 @@ impl Run<'_> {
         }
         let root = real(&cx.cwd).ok_or_else(|| Error::from("the project folder went"))?;
         let subs = subs_of(e, self.global);
-        let p = Places::default().of(cx, self.global, None, subs.as_deref(), mode_of(e))?;
+        let p = Places::default().of(cx, self.cfg, self.global, None, subs.as_deref(), mode_of(e))?;
         for a in unseen {
             let s = &a.skill;
             let folder = folder_name(&s.name);
@@ -459,14 +540,21 @@ impl Run<'_> {
                 crate::fs::can_write(&if self.global { locks::global_path(cx) } else { locks::project_path(&cx.cwd) })?;
                 let d = did(&place::install(cx, std::slice::from_ref(s), &p)?);
                 for f in &d.failed { skipped(&s.name, &sanitize_metadata(f)) }
-                if !d.ok { self.failed += 1; return Ok(()) }
+                let from = text(e, "source").map(String::from);
+                if !d.ok { self.failed += 1; self.note(&s.name, Said { status: "failed", detail: d.why(), source: from, ..Said::default() }); return Ok(()) }
                 let o = obj! { "sourceType" => text(e, "sourceType").unwrap_or("") }.maybe("source", e.get("source")).maybe("sourceUrl", e.get("sourceUrl")).maybe("ref", e.get("ref")).maybe("commit", c.commit.as_deref()).with("skillPath", a.path.as_str()).maybe("installMode", text(e, "installMode"));
-                self.record(&s.name, if self.global { o.with("skillFolderHash", hash.as_str()).maybe("pluginName", s.plugin_name.as_deref().map(sanitize_metadata)) } else { o.with("computedHash", hash.as_str()).maybe("subagents", subs.as_deref()) })?;
+                self.record(&s.name, if self.global { o.with("skillFolderHash", hash.as_str()).maybe("pluginName", s.plugin().as_deref().map(sanitize_metadata)) } else { o.with("computedHash", hash.as_str()).maybe("subagents", subs.as_deref()) })?;
                 ui::line(&format!("  {} Installed new skill {}", plain("✓"), sanitize_metadata(&s.name)));
                 self.ok += 1;
+                self.note(&s.name, Said { status: "updated", source: from, ..Said::default() });
                 Ok(())
             };
-            if let Err(x) = put() { skipped(&s.name, &format!("installation or lock update failed: {}", sanitize_metadata(&format!("Error: {}", x.msg)))); self.failed += 1 }
+            if let Err(x) = put() {
+                let why = format!("installation or lock update failed: {}", sanitize_metadata(&format!("Error: {}", x.msg)));
+                skipped(&s.name, &why);
+                self.failed += 1;
+                self.note(&s.name, Said { status: "failed", detail: Some(why), source: text(e, "source").map(String::from), ..Said::default() });
+            }
         }
         Ok(false)
     }
@@ -491,16 +579,16 @@ impl Run<'_> {
                 if let Some(c0) = commit && text(e, "commit").is_none() && !self.o.check && restorable(cx, &c.root, &x.name, e, c0).is_some() { pins.push((x.name.clone(), entry(e).with("commit", c0))) }
                 continue;
             }
-            if self.o.check { let to = changed.then(|| lineage::compare_url(url, text(e, "commit"), commit)).flatten(); self.has_update(&x.name, to.as_deref()); continue }
+            if self.o.check { let to = changed.then(|| lineage::compare_url(url, text(e, "commit"), commit)).flatten(); self.has_update(&x.name, changed, hash.as_deref(), to.as_deref()); continue }
             todo.push((x, path, s, hash.filter(|_| !alone)));
         }
-        if !pins.is_empty() { locks::add_local(&cx.cwd, pins)? }
+        if !pins.is_empty() { locks::add_local(&cx.cwd, pins)?; }
         let from = parse::source(url, &cx.cwd, &cx.env, None);
         let flags = if todo.is_empty() { vec![] } else { let from = from?; self.flags(&[(&from, todo.iter().map(|t| &t.2).collect())]) };
         for (x, path, s, hash) in todo {
-            if !self.approved(&flags, 0, std::slice::from_ref(&s)) { continue }
+            if !self.approved(&flags, 0, std::slice::from_ref(&s))? { continue }
             say(format!("Updating {}…", sanitize_metadata(&x.name)));
-            let p = places.of(cx, false, Some(&x.name), subs_of(&x.entry, false).as_deref(), mode_of(&x.entry))?;
+            let p = places.of(cx, self.cfg, false, Some(&x.name), subs_of(&x.entry, false).as_deref(), mode_of(&x.entry))?;
             let d = did(&place::install(cx, std::slice::from_ref(&s), &p)?);
             if d.ok {
                 let hash = if text(&x.entry, "computedHashScope") == Some("skill-file") { record::hash(&s, None).ok() } else { hash };
@@ -512,14 +600,15 @@ impl Run<'_> {
     }
 
     /// `applyGlobalUpdates`.
-    fn global_updates(&mut self, places: &mut Places, l: Vec<(One, String)>) -> R<()> {
+    fn global_updates(&mut self, places: &mut Places, l: Vec<Due>) -> R<()> {
         let cx = self.cx;
         say(format!("Found {} global update(s)", l.len()));
         ui::line("");
         let (mut todo, mut asks) = (Vec::new(), Vec::new());
-        for (x, hash) in l {
+        for Due { one: x, hash, .. } in l {
             let Some(from) = lineage::update_source(&x.entry) else {
                 self.failed += 1;
+                self.fail(std::slice::from_ref(&x), "Lock file is missing sourceUrl for this generic Git source");
                 ui::line(&format!("  {}", dimmed(&format!("✗ Cannot update {}: lock file is missing sourceUrl for this generic Git source", sanitize_metadata(&x.name)))));
                 continue;
             };
@@ -532,7 +621,7 @@ impl Run<'_> {
         let skills: Vec<Vec<Skill>> = todo.iter().zip(&got).map(|((x, _), f)| f.got.as_ref().map(|g| discover::select(&g.skills, &[source_name(&x.entry, &x.name).to_string()]).into_iter().map(|s| as_locked(s, &x.name, &x.entry)).collect()).unwrap_or_default()).collect();
         let flags = self.flags(&got.iter().zip(&skills).map(|(f, s)| (&f.source, s.iter().collect())).collect::<Vec<_>>());
         for (i, (x, hash)) in todo.iter().enumerate() {
-            if !self.approved(&flags, i, &skills[i]) { continue }
+            if !self.approved(&flags, i, &skills[i])? { continue }
             let r = self.put(places, &got[i], x)?;
             if !r.installed.is_empty() { self.record(&x.name, keep_set(entry(&x.entry).with("skillFolderHash", hash.as_str()), "commit", got[i].got.as_ref().ok().and_then(|g| g.commit.as_deref())))? }
             self.report(x, &Did { ok: !r.installed.is_empty(), failed: r.failed, error: r.error });
@@ -550,28 +639,49 @@ impl Run<'_> {
             && git::remote_head(url, text(&g.items[0].entry, "ref"), &cx.env).as_ref() == Some(&pin)
     }
     /// `fetchGlobalSource`.
-    fn look_globally(&self, e: &Json, paths: &[String]) -> Look {
-        let cx = self.cx;
+    fn look_globally(&self, g: &Group, paths: &[String]) -> Look {
+        let (cx, e) = (self.cx, &g.items[0].entry);
+        let clone = || source::checkout(&cx.f, &lineage::repo(e, lineage::address(e)), cx.submodules, &cx.env);
         let mut note = None;
-        if text(e, "sourceType") == Some("github") && !self.o.discover {
+        if g.tree {
             match source::tree(&cx.f, &parse::github_host(&cx.env), text(e, "source").unwrap_or(""), text(e, "ref")) {
-                Some(t) => { let there = { let b = blobs(&t); paths.iter().all(|p| in_tree(&b, p).is_some()) }; if there { return Look::Tree(t) } note = Some("Skill paths changed; resolving via Git clone") }
+                Some(t) => {
+                    let there = { let b = blobs(&t); paths.iter().all(|p| in_tree(&b, p).is_some()) };
+                    if there {
+                        // GitHub names the commit for the top folder, so whether that one changed takes a clone to say.
+                        if !g.items.iter().any(|x| by_root_tree(&x.entry) && ["commit", "skillFolderHash"].iter().all(|k| text(&x.entry, k) != Some(t.sha()))) { return Look::Tree(t, None) }
+                        return clone().map_or(Look::Failed, |c| Look::Tree(t, git::tree_hash(&c.root, "SKILL.md", &cx.env)));
+                    }
+                    note = Some("Skill paths changed; resolving via Git clone")
+                }
                 None => note = Some("GitHub API unavailable; checking via Git clone"),
             }
         }
-        source::checkout(&cx.f, &lineage::repo(e, lineage::address(e)), cx.submodules, &cx.env).map_or(Look::Failed, |c| Look::Clone(c, note))
+        clone().map_or(Look::Failed, |c| Look::Clone(c.with_submodules(), note))
+    }
+    /// `compareGlobalSkill`.
+    fn compare(&self, x: &One, path: &str, now: Option<String>, on_disk: &BTreeSet<String>, due: &mut Vec<Due>) -> R<()> {
+        let was = text(&x.entry, "skillPath").unwrap_or("");
+        let moved = path != was;
+        let relocated = moved && (text(&x.entry, "sourceType") != Some("github") || path.to_lowercase() != lineage::tidy(was).to_lowercase());
+        let now = now.filter(|h| !h.is_empty());
+        if !relocated && now.is_none() { return Ok(()) }
+        let e = if moved { entry(&x.entry).with("skillPath", path) } else { entry(&x.entry) };
+        let outdated = relocated || now.as_deref() != text(&x.entry, "skillFolderHash");
+        if outdated || !on_disk.contains(&x.name) { due.push(Due { one: One { name: x.name.clone(), entry: e.into() }, hash: now.unwrap_or_default(), outdated }) }
+        else if moved && !self.o.check { self.record(&x.name, e)? }
+        Ok(())
     }
 
     /// `updateScopeSkills`. How many skills it was about.
     fn run(&mut self) -> R<usize> {
-        let (cx, o, global) = (self.cx, self.o, self.global);
+        let (cx, global) = (self.cx, self.global);
         let all = self.lock()?;
         let all = locks::skills(&all);
-        let mut selected: Vec<One> = Vec::new();
-        for (n, e) in all.iter() {
-            if *e == Json::Null || !global && matches!(text(e, "sourceType"), Some("node_modules" | "local")) || !wanted(n, o.skills.as_deref()) || !lineage::matches(cx, e, o.source.as_deref())? { continue }
-            selected.push(One { name: n.clone(), entry: e.clone() });
-        }
+        let named = by_locked_name(&self.o, all);
+        let o = &named;
+        self.o = named.clone();
+        let selected = self.selected(o, all)?;
         if if global { all.is_empty() } else { selected.is_empty() } {
             if o.skills.is_none() && o.source.is_none() {
                 dim(if global { "No global skills tracked in lock file." } else { "No project skills to update." });
@@ -589,8 +699,8 @@ impl Run<'_> {
             let to = match text(e, "sourceType") {
                 Some("well-known") if text(e, site_url).is_some() && text(e, "wellKnownDigest").is_some() => &mut sites,
                 Some("download") if text(e, "sourceUrl").is_some() => &mut downloads,
-                _ if global && (!has_path || hash.is_none() && !is_git(e)) => &mut skips,
-                _ if !global && !has_path => &mut legacy,
+                _ if global && (!has_path || hash.is_none() && !is_git(e)) => { self.skip(&x.name, skip_reason(e)); &mut skips }
+                _ if !global && !has_path => { self.skip(&x.name, "Installed before skillPath tracking"); &mut legacy }
                 _ => &mut gits,
             };
             to.push(x);
@@ -611,33 +721,43 @@ impl Run<'_> {
         let lock = fresh.as_ref().map_or(all, locks::skills);
         let on_disk = self.on_disk();
         let key = |e: &Json| if o.discover { lineage::key(e) } else { format!("{}\n{}", if global { text(e, "source").unwrap_or("") } else { lineage::address(e) }, text(e, "ref").unwrap_or("")) };
-        let groups: Vec<Group> = grouped(&gits, |x| key(&x.entry)).into_iter().map(|(k, items)| Group { locked: lock.iter().filter(|(_, e)| key(e) == k).map(|(n, _)| n.clone()).collect(), clone: if global { None } else { lineage::clone_url(&items[0].entry) }, items }).collect();
+        let groups: Vec<Group> = grouped(&gits, |x| key(&x.entry)).into_iter().map(|(k, items)| Group { locked: lock.iter().filter(|(_, e)| key(e) == k).map(|(n, _)| n.clone()).collect(), clone: if global { None } else { lineage::clone_url(&items[0].entry) }, tree: false, by_content: false, items }).map(|mut g| {
+            if global && !o.discover && text(&g.items[0].entry, "sourceType") == Some("github") {
+                g.tree = !g.items.iter().any(|x| by_content(&x.entry));
+                g.by_content = g.locked.iter().any(|n| lock.get(n).is_some_and(by_content));
+            }
+            g
+        }).collect();
         let me = &*self;
         let same: Vec<bool> = if !global && !o.discover { ui::each_of(cx.asks(), &groups, |g| me.unchanged(g, lock, &on_disk)) } else { vec![false; groups.len()] };
         fetching(if global { groups.len() } else { groups.iter().zip(&same).filter(|(g, s)| g.clone.is_some() && !**s).count() });
         let paths = |g: &Group| -> Vec<String> { g.locked.iter().filter_map(|n| text(lock.get(n)?, "skillPath").map(String::from)).collect() };
         let jobs: Vec<(&Group, bool)> = groups.iter().zip(same).collect();
-        let only_asks = global && !o.discover && groups.iter().all(|g| text(&g.items[0].entry, "sourceType") == Some("github"));
+        let only_asks = groups.iter().all(|g| g.tree);
         let looks = ui::each_of(if only_asks { cx.asks() } else { cx.fetches() }, &jobs, |(g, same)| {
-            if global { return me.look_globally(&g.items[0].entry, &paths(g)) }
+            if global { return me.look_globally(g, &paths(g)) }
             if *same { return Look::Same }
             let Some(url) = &g.clone else { return Look::NoUrl };
-            source::checkout(&cx.f, &lineage::repo(&g.items[0].entry, url), cx.submodules, &cx.env).map_or(Look::Failed, |c| Look::Clone(c, None))
+            source::checkout(&cx.f, &lineage::repo(&g.items[0].entry, url), cx.submodules, &cx.env).map_or(Look::Failed, |c| Look::Clone(c.with_submodules(), None))
         });
         let mut places = Places::default();
-        let mut updates: Vec<(One, String)> = Vec::new();
+        let mut updates: Vec<Due> = Vec::new();
         let mut fine = downloads_fine;
         let mut noted = false;
         for (g, look) in groups.iter().zip(looks) {
             let e = &g.items[0].entry;
             let source = if global { text(e, "source").unwrap_or("") } else { lineage::address(e) };
+            let secret = o.json && safe_source(source).is_none();
+            let source = if secret { "[redacted]" } else { source };
+            let why = if secret { "Failed to check skill source".to_string() } else { format!("Failed to check skills from {source}") };
             if let Look::Same = look { fine += g.items.len(); continue }
             if global { checking(source) }
             let (c, note) = match look {
                 Look::Clone(c, note) => (c, note),
-                Look::Tree(t) => { self.from_tree(&t, g, source, lock, &on_disk, &mut updates)?; continue }
+                Look::Tree(t, root) => { self.from_tree(&t, root.as_deref(), g, source, lock, &on_disk, &mut updates)?; continue }
                 failed => {
                     self.failed += g.items.len();
+                    self.fail(&g.items, if matches!(failed, Look::NoUrl) { "Lock file is missing sourceUrl for this generic Git source" } else { &why });
                     if global { ui::line(&format!("  {}", dimmed(&format!("✗ Failed to check skills from {source}")))) }
                     else if matches!(failed, Look::NoUrl) { dim(format!("✗ Cannot update {source}: skills-lock.json is missing sourceUrl for this generic Git source")) }
                     else { dim(format!("✗ Failed to check for deleted skills from {source}")) }
@@ -647,14 +767,14 @@ impl Run<'_> {
             if let Some(n) = note { ui::line(&format!("  {}", dimmed(n))) }
             let mut checked = false;
             let mut go = || -> R<()> {
-                let locked = if !global && !o.discover { locked_in(cx, &c.root, lock, &g.locked) } else { None };
-                let found = match locked { Some(l) => l, None => all_in(cx, &c.root, &paths(g))? };
+                let locked = if !global && !o.discover { locked_in(&c.root, lock, &g.locked) } else { None };
+                let found = match locked { Some(l) => l, None => all_in(cx, &c.root, &paths(g), g.by_content)? };
                 // `checkAndPromptForDeletions`.
                 let moved = locate(&g.locked, lock, &found);
                 if !moved.unclear.is_empty() {
                     ui::line("");
-                    ui::line(&format!("{} Multiple current paths match these skills from {}; skipping them rather than deleting or migrating the wrong skill:", dimmed("Warning:"), dimmed(source)));
-                    for n in &moved.unclear { ui::line(&format!("  {} {}", dimmed("•"), sanitize_metadata(n))) }
+                    ui::line(&format!("{} Multiple current paths match these skills from {}; skipping them rather than deleting or migrating the wrong skill:", dimmed("Warning:"), dimmed(&sanitize_metadata(source))));
+                    for n in &moved.unclear { ui::line(&format!("  {} {}", dimmed("•"), sanitize_metadata(n))); self.skip(n, "Multiple current paths match this skill") }
                 }
                 self.deleted(source, &moved.gone, Some(lock), (!global).then_some(c.root.as_str()))?;
                 checked = true;
@@ -665,20 +785,21 @@ impl Run<'_> {
                     let Some(path) = moved.of(&x.name) else { continue };
                     let was = text(&x.entry, "skillFolderHash");
                     let by_tree = text(e, "sourceType") == Some("github") && was.is_none_or(crate::pat::sha);
-                    let now = if by_tree { git::tree_hash(&c.root, path, &cx.env) } else { Some(locks::folder_hash(&join!(c.root, dirname(path)), Some(&c.root))?) };
-                    if text(&x.entry, "skillPath") != Some(path) || now.is_some() && (now.as_deref() != was || !on_disk.contains(&x.name)) {
-                        updates.push((One { name: x.name.clone(), entry: entry(&x.entry).with("skillPath", path).into() }, now.unwrap_or_default()));
-                    }
+                    let mut now = if by_tree { git::tree_hash(&c.root, path, &cx.env) } else { Some(locks::folder_hash(&join!(c.root, dirname(path)), Some(&c.root))?) };
+                    if by_tree && path.eq_ignore_ascii_case("skill.md") && now.as_deref() != was { now = c.commit.clone().or(now) }
+                    self.compare(x, path, now, &on_disk, &mut updates)?;
                 }
                 Ok(())
             };
             if let Err(x) = go() {
-                if ends(&x) { return Err(x) }
+                if ends(&x) || x.is("SKILLS_AUDIT_BLOCKED") { return Err(x) }
+                if global || !checked { self.fail(&g.items, &why) }
                 if global { ui::line(&format!("  {}", dimmed(&format!("✗ Failed to check skills from {source}")))); self.failed += g.items.len() }
                 else { dim(format!("✗ Failed to check for deleted skills from {source}")); if !checked { self.failed += g.items.len() } }
             }
         }
         if !global {
+            self.tidy_old();
             if fine > 0 {
                 if noted { ui::line("") }
                 if fine == gits.len() + downloads.len() && !sites_did { say("✓ All project skills are up to date") } else { dim(format!("{fine} project skill(s) already up to date")) }
@@ -691,21 +812,23 @@ impl Run<'_> {
         let checked = gits.len() + skips.len() + sites.len() + downloads.len();
         if checked == 0 { if o.skills.is_none() && o.source.is_none() { dim("No global skills to check.") } return Ok(0) }
         if updates.is_empty() { if !others_changed && skips.is_empty() && self.failed == 0 { say("✓ All global skills are up to date") } }
-        else if o.check { for (x, _) in &updates { self.has_update(&x.name, None) } }
+        else if o.check { for d in &updates { self.has_update(&d.one.name, d.outdated, Some(&d.hash), None) } }
         else { self.global_updates(&mut places, updates)? }
+        self.tidy_old();
         print_skipped(&skips);
         Ok(checked)
     }
-    fn from_tree(&mut self, t: &Tree, g: &Group, source: &str, lock: &Obj, on_disk: &BTreeSet<String>, updates: &mut Vec<(One, String)>) -> R<()> {
+    /// `cleanupUpdatedLegacy`.
+    fn tidy_old(&self) { if !self.o.check { crate::migrate::cleanup(self.cx, self.global, &self.updated) } }
+    fn from_tree(&mut self, t: &Tree, root: Option<&str>, g: &Group, source: &str, lock: &Obj, on_disk: &BTreeSet<String>, due: &mut Vec<Due>) -> R<()> {
         let there = blobs(t);
         for x in &g.items {
             let was = text(&x.entry, "skillPath").unwrap_or("");
             let path = in_tree(&there, was).unwrap_or_else(|| was.into());
-            let healed = path != was;
-            let Some(now) = locks::tree_hash(&t.json, &path).filter(|h| !h.is_empty()) else { continue };
-            let e = if healed { entry(&x.entry).with("skillPath", path) } else { entry(&x.entry) };
-            if Some(now.as_str()) != text(&x.entry, "skillFolderHash") || !on_disk.contains(&x.name) { updates.push((One { name: x.name.clone(), entry: e.into() }, now)) }
-            else if healed && !self.o.check { self.record(&x.name, e)? }
+            let own = text(&x.entry, "skillFolderHash");
+            let same = by_root_tree(&x.entry) && (text(&x.entry, "commit") == Some(t.sha()) || root.is_some() && root == own);
+            let now = if same { own.map(String::from) } else { locks::tree_hash(&t.json, &path) };
+            self.compare(x, &path, now, on_disk, due)?;
         }
         if !self.o.discover { self.new_tip(source, &self.new_in_tree(t, &g.items[0].entry, lock, on_disk)) }
         Ok(())
@@ -745,24 +868,82 @@ fn site_changes(cx: &Cx, url: &str, items: &[One], locked: &[&str], by_file: &[(
     Ok(s)
 }
 
-/// `reportModifiedProjectSkills`. How many.
-fn modified(cx: &Cx, o: &Options) -> R<usize> {
-    let Ok(lock) = locks::read_local(&cx.cwd) else { return Ok(0) };
+/// `findModifiedProjectSkills`.
+fn modified(cx: &Cx, o: &Options, lock: &Obj) -> R<Vec<String>> {
+    let o = by_locked_name(o, lock);
+    let mut l = Vec::new();
+    for (n, e) in lock.iter() { if wanted(n, o.skills.as_deref()) && lineage::matches(cx, e, o.source.as_deref())? { l.push((n, e)) } }
+    if l.is_empty() { return Ok(vec![]) }
     let here = installed::list(cx, Some(false), None, &mut |_, _| {});
-    let mut n = 0;
-    for (name, e) in locks::skills(&lock).iter() {
-        if !wanted(name, o.skills.as_deref()) || !lineage::matches(cx, e, o.source.as_deref())? { continue }
-        let at = here.iter().rev().find(|s| folder_name(&s.name) == folder_name(name)).map_or_else(|| locks::installed_dir(name, &cx.cwd), |s| s.path.clone());
-        if locks::state(e, &at) == locks::State::Modified { n += 1; say(format!("✎ {} has local changes", sanitize_metadata(name))) }
-    }
-    Ok(n)
+    let at = |name: &str| here.iter().rev().find(|s| folder_name(&s.name) == folder_name(name)).map_or_else(|| locks::installed_dir(name, &cx.cwd), |s| s.path.clone());
+    Ok(l.into_iter().filter(|(n, e)| locks::state(e, &at(n)) == locks::State::Modified).map(|(n, _)| n.clone()).collect())
 }
+fn say_modified(l: &[String]) { for n in l { say(format!("✎ {} has local changes", sanitize_metadata(n))) } }
 
 /// `runUpdate`.
 pub fn run(cx: &Cx, mut o: Options, cfg: &Config) -> R<()> {
+    if !ui::in_flow() { return ui::flow(|| run(cx, o, cfg)) }
     if o.check { o.discover = false; o.prune = false; o.yes = true }
+    if !o.json { return in_words(cx, &o, cfg) }
+    let mut out = Vec::new();
+    ui::aside(true);
+    let r = in_json(cx, &o, cfg, &mut out);
+    if let Err(e) = &r && !ends(e) { out.push(obj! { "status" => "failed", "error" => e.msg.as_str() }.maybe("code", Some(e.code).filter(|c| c.starts_with("SKILLS_"))).into()) }
+    ui::aside(false);
+    ui::line(&Json::Arr(out).pretty());
+    r
+}
+/// `runUpdateJson`.
+fn in_json(cx: &Cx, o: &Options, cfg: &Config, out: &mut Vec<Json>) -> R<()> {
+    if !o.check && !o.yes {
+        let why = "The --json flag requires --yes to run non-interactively.";
+        ui::err_line(why);
+        out.push(obj! { "status" => "failed", "error" => why }.into());
+        ui::fail();
+        return Ok(());
+    }
+    let scope = scope(cx, o, cfg)?;
+    let (mut failed, mut issues) = (0, false);
+    for global in [true, false] {
+        if scope == if global { Scope::Project } else { Scope::Global } { continue }
+        let mut r = Run::new(cx, o, cfg, global);
+        let first = r.lock()?;
+        let first = locks::skills(&first);
+        let selected: Vec<One> = r.selected(&by_locked_name(o, first), first)?;
+        r.run()?;
+        failed += r.failed;
+        let changed = if o.check && !global { modified(cx, o, first)? } else { vec![] };
+        say_modified(&changed);
+        let now = if o.check { None } else { Some(r.lock()?) };
+        let lock = now.as_ref().map_or(first, locks::skills);
+        let said = std::mem::take(&mut *r.said.lock().unwrap_or_else(|e| e.into_inner()));
+        let own = |n: &str| selected.iter().find(|x| x.name == n);
+        let mut names: Vec<&String> = selected.iter().map(|x| &x.name).collect();
+        names.extend(said.iter().filter(|(n, s)| own(n).is_none() && s.status != "skipped").map(|(n, _)| n));
+        names.extend(changed.iter().filter(|n| own(n).is_none() && !said.iter().any(|(s, _)| s == *n)));
+        for n in names {
+            let s = said.iter().find(|(s, _)| s == n).map(|(_, s)| s.clone());
+            let differs = changed.contains(n);
+            let status = s.as_ref().map_or(if differs { "modified" } else { "up_to_date" }, |s| s.status);
+            let s = s.unwrap_or_default();
+            if o.check && (differs || !matches!(status, "up_to_date" | "skipped")) { issues = true }
+            let source = match own(n) { Some(x) => if global { text(&x.entry, "source") } else { Some(lineage::address(&x.entry)) }.and_then(safe_source), None => s.source.as_deref().or_else(|| text(lock.get(n)?, "source")).and_then(safe_source) };
+            let hash = lock.get(n).and_then(|e| text(e, if global { "skillFolderHash" } else { "computedHash" })).filter(|_| !matches!(status, "failed" | "skipped"));
+            let pruned = !o.check && s.detail.as_deref() == Some("Deleted upstream") && lock.get(n).is_none();
+            let null = |v: Option<&str>| v.map_or(Json::Null, Json::from);
+            out.push(obj! { "name" => n, "scope" => if global { "global" } else { "project" }, "source" => null(source.as_deref()), "status" => status, "hash" => null(hash) }
+                .maybe("latestHash", s.latest.as_deref()).maybe("compareUrl", s.compare.as_deref()).maybe("modified", differs.then_some(true))
+                .maybe("error", (status == "failed").then(|| s.detail.clone().unwrap_or_else(|| if o.check { "Check failed" } else { "Update failed" }.into())))
+                .maybe("reason", if status != "skipped" { None } else if pruned { Some("Deleted upstream; removed by --prune".to_string()) } else { s.detail }).into());
+        }
+    }
+    if failed > 0 || issues { ui::fail() }
+    Ok(())
+}
+/// `runUpdateFlow`.
+fn in_words(cx: &Cx, o: &Options, cfg: &Config) -> R<()> {
     let word = if o.check { "check" } else { "update" };
-    let scope = scope(cx, &o, cfg)?;
+    let scope = scope(cx, o, cfg)?;
     match &o.skills { Some(l) if !o.check => say(format!("Updating {}…", l.join(", "))), _ => say("Checking for skill updates…") }
     ui::line("");
     let headers = scope == Scope::Both && o.skills.is_none();
@@ -770,11 +951,11 @@ pub fn run(cx: &Cx, mut o: Options, cfg: &Config) -> R<()> {
     for global in [true, false] {
         if scope == if global { Scope::Project } else { Scope::Global } { continue }
         if headers { ui::line(&format!("{}{}{}", sgr("1"), if global { "Global Skills" } else { "Project Skills" }, reset())) }
-        let mut r = Run { cx, o: &o, global, ok: 0, failed: 0, outdated: 0 };
+        let mut r = Run::new(cx, o, cfg, global);
         found += r.run()?;
         ok += r.ok; failed += r.failed; outdated += r.outdated;
         if global && headers { ui::line("") }
-        if !global && o.check { changed = modified(cx, &o)? }
+        if !global && o.check && let Ok(lock) = locks::read_local(&cx.cwd) { let l = modified(cx, o, locks::skills(&lock))?; say_modified(&l); changed = l.len() }
     }
     if o.source.is_some() { if found == 0 && changed == 0 { dim("No installed skills found for the requested source.") } }
     else if let Some(l) = o.skills.as_ref().filter(|_| found == 0) {

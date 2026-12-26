@@ -1,7 +1,7 @@
 # yaml-language-server: $schema={SCHEMA}
-# Global skills CLI configuration (~/.config/skills/config.yaml)
-# Local project settings in ./skills.config.yaml override these per key
-# (except global-only keys: scope, telemetry, audit, git).
+# Global skills CLI configuration
+# Project settings take precedence for each key.
+# Only the global config can set scope, telemetry, audit and git.
 
 # Default scope for commands: project | global
 # scope: global

@@ -227,7 +227,7 @@ impl Site {
     pub fn skill(&self, dir: &str) -> R<Skill> {
         let path = join!(dir, "skill");
         crate::download::write(&path, &self.files)?;
-        Ok(Skill { name: self.install_name.clone(), description: self.description.clone(), path, skill_md: "SKILL.md".into(), plugin_name: None, internal: is_internal(self.metadata.as_ref()), metadata: self.metadata.clone(), repo_path: None, link_root: None, renamed_from: None, whole: true, site: Some(Published { name: self.name.clone(), digest: self.digest(), url: self.source_url.clone() }) })
+        Ok(Skill { name: self.install_name.clone(), description: self.description.clone(), path, skill_md: "SKILL.md".into(), plugin_names: vec![], internal: is_internal(self.metadata.as_ref()), metadata: self.metadata.clone(), repo_path: None, link_root: None, renamed_from: None, whole: true, site: Some(Published { name: self.name.clone(), digest: self.digest(), url: self.source_url.clone() }) })
     }
 }
 /// What the lock files say of a website's skill.

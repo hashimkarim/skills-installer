@@ -45,7 +45,7 @@ fn is_md(path: &str) -> bool { path.rsplit('/').next().is_some_and(|n| n.eq_igno
 fn skill_paths(tree: &[Item], subpath: &str, extra: &[String]) -> Vec<String> {
     let sub = if subpath.is_empty() || subpath.ends_with('/') { subpath.to_string() } else { format!("{subpath}/") };
     let mds: Vec<&str> = tree.iter().filter(|i| i.kind == "blob" && is_md(i.path) && i.path.starts_with(&sub)).map(|i| i.path).collect();
-    let lower: Vec<String> = mds.iter().map(|p| p.to_lowercase()).collect();
+    let folders_of: Vec<&str> = mds.iter().map(|p| folder(p).trim_end_matches('/')).collect();
     let dirs = agents::project_dirs();
     let mut prefixes: Vec<(String, bool)> = ["", "skills/", "skills/.curated/", "skills/.experimental/", "skills/.system/"].iter().map(|s| s.to_string()).chain(dirs.iter().map(|d| format!("{d}/"))).map(|p| (p, false)).collect();
     for e in extra { let p = format!("{e}/"); if !prefixes.iter().any(|(q, _)| *q == p) { prefixes.push((p, true)) } }
@@ -61,7 +61,7 @@ fn skill_paths(tree: &[Item], subpath: &str, extra: &[String]) -> Vec<String> {
                 2 => true,
                 3 | 4 if !prefix.is_empty() || sub_is_container => {
                     let folders = &parts[..parts.len() - 1];
-                    let inside_a_skill = (1..folders.len()).any(|n| lower.contains(&format!("{full}{}/skill.md", folders[..n].join("/")).to_lowercase()));
+                    let inside_a_skill = (1..folders.len()).any(|n| folders_of.contains(&format!("{full}{}", folders[..n].join("/")).as_str()));
                     !folders.iter().any(|d| CONTAINER_SKIP.contains(d)) && !inside_a_skill
                 }
                 _ => false,
@@ -70,11 +70,30 @@ fn skill_paths(tree: &[Item], subpath: &str, extra: &[String]) -> Vec<String> {
         }
     }
     if !found.is_empty() { return found }
-    mds.iter().filter(|p| p.split('/').count() <= 6).map(|p| p.to_string()).collect()
+    mds.iter().filter(|p| { let parts: Vec<&str> = p[sub.len()..].split('/').collect(); parts.len() <= 6 && !parts.iter().any(|d| crate::discover::SKIP.contains(d)) }).map(|p| p.to_string()).collect()
 }
 
 /// The same for a whole tree as GitHub gives it.
 pub fn md_paths(tree: &Json) -> Vec<String> { skill_paths(&items(tree), "", &[]) }
+
+/// `fetchTreeSkillFrontmatters`: the name of each of these SKILL.md files and whether it is internal, by its path and blob.
+/// Raw files when GitHub serves them; else the API, for a few.
+pub fn read_tree(cx: &Cx, repo: &str, branch: &str, wanted: &[(String, String)]) -> Vec<(String, bool)> {
+    let valid: Vec<&(String, String)> = wanted.iter().filter(|(_, sha)| crate::pat::sha(sha)).collect();
+    let Some((first, rest)) = valid.split_first().filter(|_| crate::pat::api_repo(repo)) else { return vec![] };
+    let host = crate::parse::github_host(&cx.env);
+    let checked = |sha: &str, t: String| Some(t).filter(|t| blob_sha(t) == sha.to_lowercase());
+    let texts: Vec<Option<String>> = match (host == "github.com").then(|| cx.f.raw(repo, branch, &first.0)).flatten() {
+        Some(t) => std::iter::once(checked(&first.1, t)).chain(crate::ui::each_of(cx.asks(), rest, |(p, sha)| checked(sha, cx.f.raw(repo, branch, p)?))).collect(),
+        None => cx.f.blobs(&host, repo, &valid.iter().take(8).map(|(_, sha)| sha.as_str()).collect::<Vec<_>>(), cx.asks()),
+    };
+    texts.into_iter().flatten().filter_map(|t| {
+        let data = crate::yaml::parse(&t).ok()?;
+        let field = |k: &str| data.str(k).map(sanitize_metadata).filter(|v| !v.is_empty());
+        field("description")?;
+        Some((field("name")?, is_internal(data.get("metadata"))))
+    }).collect()
+}
 
 fn blob_sha(text: &str) -> String {
     let mut h = Sha1::new();
@@ -140,7 +159,7 @@ pub fn try_install(cx: &Cx, s: &Source, one: Option<&str>, internal: bool, pick:
         let (Some(name), Some(description)) = (field("name"), field("description")) else { continue };
         let hidden = is_internal(data.get("metadata"));
         if hidden && !internal { continue }
-        skills.push(Skill { name, description, path: String::new(), skill_md: path.rsplit('/').next().unwrap_or("SKILL.md").into(), plugin_name: None, internal: hidden, metadata: data.get("metadata").cloned(), repo_path: Some(path.clone()), link_root: None, renamed_from: None, whole: false, site: None });
+        skills.push(Skill { name, description, path: String::new(), skill_md: path.rsplit('/').next().unwrap_or("SKILL.md").into(), plugin_names: vec![], internal: hidden, metadata: data.get("metadata").cloned(), repo_path: Some(path.clone()), link_root: None, renamed_from: None, whole: false, site: None });
     }
     if skills.is_empty() { return no }
     if let Some(pick) = pick { match pick(&skills) { None => return no, Some(l) => skills = l } }

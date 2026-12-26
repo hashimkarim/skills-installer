@@ -1,6 +1,7 @@
-//! Repositories cloned as skills@1.11.0 clones them: git itself, shallow,
-//! with no repo-supplied program ever run. A GitHub repo that needs
-//! credentials is retried through `gh`, then over SSH.
+//! Repositories cloned as skills@1.12.2 clones them: git itself, shallow,
+//! with no repo-supplied program ever run. GitHub and GitLab over https are
+//! given the environment's token; a GitHub repo that still needs credentials is
+//! retried through `gh`, then over SSH. Submodules are fetched when asked for.
 
 use std::fs;
 use std::time::Duration;
@@ -26,11 +27,7 @@ fn no_repo_programs() -> [String; 2] { [format!("core.hooksPath={NULL}"), "core.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Submodules { #[default] SameHost, All }
 
-fn timeout_ms(env: &Env) -> u64 {
-    let t = env.get("SKILLS_CLONE_TIMEOUT_MS").map(crate::js::trim).unwrap_or("");
-    let digits: String = t.strip_prefix('+').unwrap_or(t).chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok().filter(|n| *n > 0).unwrap_or(300_000)
-}
+fn timeout_ms(env: &Env) -> u64 { env.get("SKILLS_CLONE_TIMEOUT_MS").and_then(crate::js::limit).unwrap_or(300_000) }
 
 /// Variables that would point git at the caller's own repo.
 const REPO_LOCAL: [&str; 13] = ["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_DIR", "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE"];
@@ -102,15 +99,54 @@ fn allows_file(env: &Env) -> bool {
         || env.get("GIT_CONFIG_PARAMETERS").and_then(config_parameters).is_some_and(|l| l.iter().any(|(k, v)| always(k, v.as_deref().unwrap_or(""))))
 }
 
+/// Characters that would let two readers see two different addresses.
+fn ambiguous(s: &str) -> bool { s.contains(|c: char| c == '\\' || crate::js::is_space(c) || c <= '\u{1f}' || c == '\u{7f}') }
+
+/// `resolveTokenAuth`: the environment's token as a header for one https origin, and what must never be printed.
+struct Token { secrets: [String; 2], extra: Extra }
+type Extra = Vec<(String, String)>;
+fn token_for(url: &str, env: &Env) -> Option<Token> {
+    if ambiguous(url) { return None }
+    let bare = |u: &url::Url| u.scheme() == "https" && u.username().is_empty() && u.password().is_none_or(str::is_empty);
+    let u = url::Url::parse(url).ok().filter(bare)?;
+    let var = |k: &str| env.get(k).map(crate::js::trim).filter(|v| !v.is_empty());
+    let hub = format!("https://{}", crate::parse::github_host(env).to_lowercase());
+    let origin = u.origin().ascii_serialization();
+    let (user, token) = if origin == hub { ("x-access-token", var("GITHUB_TOKEN").or_else(|| var("GH_TOKEN"))?) } else {
+        let lab = match var("CI_SERVER_URL") {
+            None => "https://gitlab.com".to_string(),
+            Some(raw) if ambiguous(raw) => return None,
+            Some(raw) => url::Url::parse(raw).ok().filter(|u| bare(u) && u.query().is_none_or(str::is_empty) && u.fragment().is_none_or(str::is_empty))?.origin().ascii_serialization(),
+        };
+        if origin != lab { return None }
+        match var("GITLAB_TOKEN") { Some(t) => ("oauth2", t), None => ("gitlab-ci-token", var("CI_JOB_TOKEN")?) }
+    };
+    let count = env.get("GIT_CONFIG_COUNT").unwrap_or("");
+    let count: usize = if count.is_empty() && env.get("GIT_CONFIG_COUNT").is_none() { 0 } else { Some(count).filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()? };
+    // A header the caller set for the same place is left as it is.
+    let theirs = |k: &str| { let k = k.to_lowercase(); k == "http.extraheader" || k == format!("http.{origin}/.extraheader") || k == format!("http.{origin}.extraheader") };
+    if (0..count.min(1000)).any(|i| env.get(&format!("GIT_CONFIG_KEY_{i}")).is_some_and(theirs)) || env.some("GIT_CONFIG_PARAMETERS").and_then(config_parameters).is_some_and(|l| l.iter().any(|(k, _)| theirs(k))) { return None }
+    let encoded = base64(format!("{user}:{token}").as_bytes());
+    let extra = vec![("GIT_CONFIG_COUNT".into(), (count + 1).to_string()), (format!("GIT_CONFIG_KEY_{count}"), format!("http.{origin}/.extraheader")), (format!("GIT_CONFIG_VALUE_{count}"), format!("AUTHORIZATION: basic {encoded}"))];
+    Some(Token { secrets: [encoded, token.into()], extra })
+}
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    bytes.chunks(3).flat_map(|c| {
+        let n = c.iter().chain([0, 0].iter()).take(3).fold(0u32, |n, b| n << 8 | u32::from(*b));
+        (0..4).map(move |i| if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+    }).collect()
+}
+
 /// Whether git can be started at all.
 pub fn available(env: &Env) -> bool { run("git", &["--version"], env, Duration::from_secs(10)).is_ok_and(|r| r.code == 0) }
 
 /// git with the tool's settings, for one environment.
 struct Git { env: Env, limit: Duration }
 impl Git {
-    fn new(base: &Env, protocols: &str, extra: &[(&str, &str)], limit: Duration) -> Self {
+    fn new(base: &Env, protocols: &str, extra: &[(String, String)], limit: Duration) -> Self {
         let mut env = base.clone().with("GIT_TERMINAL_PROMPT", "0").with("GIT_ALLOW_PROTOCOL", protocols).with("GIT_LFS_SKIP_SMUDGE", "1").with("LC_ALL", "C");
-        for (k, v) in extra { env = env.with(k, *v) }
+        for (k, v) in extra { env = env.with(k, v) }
         Git { env, limit }
     }
     /// stdout, or what git said went wrong.
@@ -136,17 +172,18 @@ impl Git {
     }
 }
 const TIMED_OUT: &str = "timed out";
+const NO_GIT: &str = "spawn git ENOENT";
 fn ended(r: Result<Ran, NoRun>) -> Result<String, String> {
     match r {
         Ok(r) if r.code == 0 => Ok(r.stdout),
         Ok(r) => Err(if r.stderr.trim().is_empty() { r.stdout } else { r.stderr }),
         Err(NoRun::TimedOut) => Err(TIMED_OUT.into()),
-        Err(NoRun::Missing) => Err("spawn git ENOENT".into()),
+        Err(NoRun::Missing) => Err(NO_GIT.into()),
         Err(NoRun::Refused(code)) => Err(format!("spawn git {code}")),
     }
 }
 
-fn missing_ref(m: &str) -> bool { re!(r"(?i)Remote branch .* not found in upstream origin|couldn't find remote ref|upload-pack: not our ref").is_match(m) }
+pub fn missing_ref(m: &str) -> bool { re!(r"(?i)Remote branch .* not found in upstream origin|couldn't find remote ref|upload-pack: not our ref").is_match(m) }
 fn sso(m: &str) -> bool { re!(r"(?i)saml sso|enforced sso|enabled or enforced saml|re-authorize the oauth application").is_match(m) }
 fn auth_failure(m: &str) -> bool { re!(r"Authentication failed|could not read Username|Permission denied|Repository not found|requested URL returned error: 403").is_match(m) || sso(m) }
 
@@ -193,21 +230,21 @@ fn sparse_clone(git: &Git, url: &str, dir: &str, sub: &str, git_ref: Option<&str
     if let Some(r) = git_ref { args.extend(["--branch", r]) }
     args.extend(["--", url, dir]);
     git.go(None, &args)?;
-    let cuts: Vec<&str> = sub.match_indices('/').map(|(i, _)| &sub[..i]).chain([sub]).collect();
-    let mut ls = vec!["--literal-pathspecs", "ls-tree", "-r", "-z", "HEAD", "--"];
-    ls.extend(cuts);
-    if git.go(Some(dir), &ls)?.split('\0').any(|e| e.starts_with("120000 ")) { return git.go(Some(dir), &["sparse-checkout", "disable"]).map(drop) }
-    git.go(Some(dir), &["sparse-checkout", "set", "--cone", "--", sub])?;
+    let above: Vec<&str> = sub.match_indices('/').map(|(i, _)| &sub[..i]).collect();
+    let ls = |recurse: &[&str], paths: &[&str]| { let args = [&["--literal-pathspecs", "ls-tree"], recurse, &["-z", "HEAD", "--"], paths].concat(); git.go(Some(dir), &args) };
+    let linked = !above.is_empty() && ls(&[], &above)?.split('\0').any(|e| e.starts_with("120000 ") && e.split_once('\t').is_some_and(|(_, p)| above.contains(&p)))
+        || ls(&["-r"], &[sub])?.split('\0').any(|e| e.starts_with("120000 "));
+    let narrow = ["sparse-checkout", "set", "--cone", "--", sub];
+    git.go(Some(dir), if linked { &["sparse-checkout", "disable"] } else { &narrow })?;
     git.go(Some(dir), &["checkout"]).map(drop)
 }
 
 /// `gitRemoteHost`: the host a remote is on; empty for this machine; None when it can't be told.
 fn remote_host(url: &str) -> Option<String> {
-    let odd = |s: &str| s.contains(|c: char| c == '\\' || c.is_whitespace() || c <= '\u{1f}' || c == '\u{7f}');
     let bare = |h: &str| { let h = h.to_lowercase(); h.strip_suffix('.').map_or(h.clone(), String::from) };
     if url.trim().is_empty() { return None }
     if re!(r"(?i)^[a-z][a-z0-9+.-]*://").is_match(url) {
-        if odd(url) { return None }
+        if ambiguous(url) { return None }
         let u = url::Url::parse(url).ok()?;
         let host = u.host_str().unwrap_or("");
         if u.scheme() == "file" { return host.is_empty().then(String::new) }
@@ -217,7 +254,7 @@ fn remote_host(url: &str) -> Option<String> {
     if re!(r"(?i)^[a-z0-9._+-]+::").is_match(url) { return None }
     if let Some(c) = re!(r"^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):").captures(url) {
         let host = &c[1];
-        if url.starts_with('-') || odd(&c[0]) || host.contains('@') || url.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') { return None }
+        if url.starts_with('-') || ambiguous(&c[0]) || host.contains('@') || url.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') { return None }
         if host.starts_with('[') { return url::Url::parse(&format!("http://{host}")).ok().and_then(|u| u.host_str().map(String::from)) }
         return Some(bare(host));
     }
@@ -225,6 +262,7 @@ fn remote_host(url: &str) -> Option<String> {
 }
 /// `redactUrlUserinfo`: no user name or password is ever printed.
 fn redacted(url: &str) -> String {
+    if let Some((helper, rest)) = url.split_once("::") && re!(r"^[A-Za-z0-9._+-]+$").is_match(helper) { return format!("{helper}::{}", redacted(rest)) }
     if let Some((scheme, rest)) = url.split_once("://") {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         return match rest[..end].rfind('@') { Some(at) => format!("{scheme}://{}", &rest[at + 1..]), None => url.into() };
@@ -232,6 +270,16 @@ fn redacted(url: &str) -> String {
     if re!(r"^(?:/|\.{1,2}(?:[\\/]|$)|[A-Za-z]:[\\/])").is_match(url) { return url.into() }
     let head = &url[..url.find('/').unwrap_or(url.len())];
     match head.rfind(':').and_then(|c| head[..c].rfind('@')) { Some(at) => url[at + 1..].into(), None => url.into() }
+}
+
+/// `formatSubmoduleWarningUrl`: that, on one line and not endless.
+fn shown_url(url: &str) -> String {
+    let r = redacted(url);
+    let units: Vec<u16> = r.encode_utf16().collect();
+    let clean = |s: &str| redacted(&crate::discover::sanitize_metadata(s));
+    if units.len() <= 512 { return clean(&r) }
+    let end = if (0xd800..0xdc00).contains(&units[511]) { 511 } else { 512 };
+    format!("{}...", clean(&String::from_utf16_lossy(&units[..end])))
 }
 
 /// `readSubmoduleConfig`: `submodule.<name>.<field>`, by name.
@@ -243,78 +291,104 @@ fn submodule_config(git: &Git, dir: &str, from: &[&str], field: &str) -> Map<Str
     let out = git.go(Some(dir), &args).unwrap_or_default();
     out.split('\0').filter_map(|e| { let (k, v) = e.split_once('\n')?; Some((k.strip_prefix("submodule.")?.strip_suffix(&format!(".{field}"))?.to_string(), v.to_string())) }).collect()
 }
-fn same_host_submodules(git: &Git, dir: &str, host: Option<&str>, depth: usize) -> Result<(), String> {
+/// More paths than this are given to git in several calls.
+const BATCH: usize = 100;
+/// `updateSameHostSubmodules`. `only`: the paths asked for, else all.
+fn same_host_submodules(git: &Git, dir: &str, host: Option<&str>, depth: usize, only: Option<&[String]>) -> Result<(), String> {
     if depth > 8 || fs::metadata(join!(dir, ".gitmodules")).is_err() { return Ok(()) }
-    git.go(Some(dir), &["submodule", "init"])?;
+    match only {
+        Some(l) => for l in l.chunks(BATCH) { git.go(Some(dir), &["submodule", "init", "--"].into_iter().chain(l.iter().map(String::as_str)).collect::<Vec<_>>())?; },
+        None => drop(git.go(Some(dir), &["submodule", "init"])?),
+    }
     let urls = submodule_config(git, dir, &["--local"], "url");
     if urls.is_empty() { return Ok(()) }
     let paths = submodule_config(git, dir, &["-f", ".gitmodules"], "path");
     let mut take: Vec<&str> = Vec::new();
     for (name, url) in urls.iter() {
         let path = paths.get(name).filter(|p| !p.is_empty());
+        if only.is_some_and(|l| path.is_none_or(|p| !l.contains(p))) { continue }
         if let Some(p) = path && host.is_some() && remote_host(url).as_deref() == host { take.push(p); continue }
         git.go(Some(dir), &["config", "--local", "--remove-section", &format!("submodule.{name}")])?;
         git.go(Some(dir), &["config", "--local", &format!("submodule.{name}.active"), "false"])?;
         if path.is_some() {
             let declared = submodule_config(git, dir, &["-f", ".gitmodules"], "url");
-            let shown: String = redacted(&crate::discover::sanitize_metadata(&redacted(declared.get(name).unwrap_or(url)))).chars().take(512).collect();
+            let shown = shown_url(declared.get(name).unwrap_or(url));
             crate::ui::warn(&coded!(SKILLS_SUBMODULE_OTHER_HOST, "Skipping Git submodule on a different host than the repository: {shown}").fix("Run `skills config set -g git.submodules all` if you trust this repository"));
         }
     }
-    if take.is_empty() { return Ok(()) }
-    let mut args = vec!["submodule", "update", "--depth", "1", "--"];
-    args.extend(&take);
-    git.go(Some(dir), &args)?;
+    for l in take.chunks(BATCH) { git.go(Some(dir), &[&["submodule", "update", "--depth", "1", "--"], l].concat())?; }
     let inside = format!("{}{SEP}", resolve(&[dir]));
-    for p in take { let at = resolve(&[dir, p]); if at.starts_with(&inside) { same_host_submodules(git, &at, host, depth + 1)? } }
+    for p in take { let at = resolve(&[dir, p]); if at.starts_with(&inside) { same_host_submodules(git, &at, host, depth + 1, None)? } }
     Ok(())
 }
 
-/// A clone in a temp folder, removed when dropped.
-struct Cloner<'a> { env: &'a Env, base: Env, limit: Duration, submodules: Submodules }
-impl Cloner<'_> {
-    /// `initializeSubmodules`: one that can't be fetched is a warning, not a failure.
-    fn submodules(&self, dir: &str, url: &str, extra: &[(&str, &str)]) {
-        if fs::metadata(join!(dir, ".git")).is_ok() && fs::metadata(join!(dir, ".gitmodules")).is_err() { return }
-        let mut set = vec![("GIT_LITERAL_PATHSPECS", "1")];
-        set.extend(extra);
-        let git = Git::new(&self.base, if allows_file(self.env) { TOP_LEVEL } else { NETWORK }, &set, self.limit);
-        let done = match self.submodules {
-            Submodules::All => git.go(Some(dir), &["submodule", "update", "--init", "--recursive", "--depth", "1"]).map(drop),
-            Submodules::SameHost => same_host_submodules(&git, dir, remote_host(url).as_deref(), 0),
+/// How a clone was made, for what is fetched into it later: where from, with what, and which submodules are wanted.
+pub struct Origin { env: Env, url: Option<String>, extra: Extra, policy: Submodules }
+impl Origin {
+    fn git(&self) -> Git { Git::new(&env_for_other_repo(&self.env), NETWORK, &[], Duration::from_millis(timeout_ms(&self.env))) }
+    /// `fetchSubmodules`: `only` those paths, or all; whether they came. Failing is a warning at most.
+    pub fn fetch_submodules(&self, dir: &str, only: Option<&[String]>, warn: bool) -> bool {
+        if only.is_some_and(<[String]>::is_empty) || fs::metadata(join!(dir, ".git")).is_ok() && fs::metadata(join!(dir, ".gitmodules")).is_err() { return true }
+        let mut set = self.extra.clone();
+        set.push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
+        let all = self.extra.iter().fold(self.env.clone(), |e, (k, v)| e.with(k, v));
+        let git = Git::new(&self.git().env, if allows_file(&all) { TOP_LEVEL } else { NETWORK }, &set, Duration::from_millis(timeout_ms(&self.env)));
+        let done = match self.policy {
+            Submodules::All => {
+                let update = |l: &[String]| git.go(Some(dir), &["submodule", "update", "--init", "--recursive", "--depth", "1"].into_iter().chain((!l.is_empty()).then_some("--")).chain(l.iter().map(String::as_str)).collect::<Vec<_>>()).map(drop);
+                match only { Some(l) => l.chunks(BATCH).try_for_each(update), None => update(&[]) }
+            }
+            Submodules::SameHost => {
+                let url = self.url.clone().unwrap_or_else(|| git.go(Some(dir), &["config", "--local", "--get", "remote.origin.url"]).unwrap_or_default().trim().into());
+                same_host_submodules(&git, dir, (!url.is_empty()).then(|| remote_host(&url)).flatten().as_deref(), 0, only)
+            }
         };
-        if done.is_err() { crate::ui::err_line("Warning: failed to initialize Git submodules; installed skills may be incomplete.") }
+        if done.is_err() && warn { crate::ui::err_line("Warning: failed to initialize Git submodules; installed skills may be incomplete.") }
+        done.is_ok()
     }
-    fn emptied(dir: &str) { let _ = fs::remove_dir_all(dir); let _ = fs::create_dir_all(dir); }
+    /// `listCloneLinks`: the commit's submodules and its symlinks.
+    pub fn links(&self, dir: &str) -> Option<(Vec<String>, Vec<String>)> {
+        let tree = self.git().go(Some(dir), &["ls-tree", "-r", "-z", "--full-tree", "HEAD"]).ok()?;
+        let of = |mode: &str| tree.split('\0').filter(|e| e.starts_with(mode)).filter_map(|e| Some(e.split_once('\t')?.1.to_string())).collect();
+        Some((of("160000 "), of("120000 ")))
+    }
+    /// `listMappedSubmodulePaths`: those `.gitmodules` says something of.
+    pub fn mapped(&self, dir: &str) -> Vec<String> { submodule_config(&self.git(), dir, &["--file", ".gitmodules"], "path").iter().map(|(_, p)| p.clone()).collect() }
+}
 
-    fn fill(&self, dir: &str, url: &str, git_ref: Option<&str>, sub: Option<&str>) -> R<()> {
-        let git = Git::new(&self.base, TOP_LEVEL, &[], self.limit);
-        if let Some(p) = sparse_path(sub).filter(|_| re!(r"(?i)^(?:https?://|ssh://|git@)").is_match(url)) {
-            if sparse_clone(&git, url, dir, p, git_ref).is_ok() { self.submodules(dir, url, &[]); return Ok(()) }
-            Self::emptied(dir);
-        }
-        let Err(said) = git.clone(url, dir, git_ref) else { self.submodules(dir, url, &[]); return Ok(()) };
-        let sha = git_ref.filter(|r| pat::sha(r));
-        if let Some(sha) = sha && missing_ref(&said) {
-            Self::emptied(dir);
-            if git.clone_sha(url, dir, sha).is_ok() { self.submodules(dir, url, &[]); return Ok(()) }
-        }
+/// A clone in a temp folder, removed when dropped.
+struct Cloner<'a> { env: &'a Env, base: Env, limit: Duration }
+impl Cloner<'_> {
+    fn emptied(dir: &str) { let _ = fs::remove_dir_all(dir); let _ = fs::create_dir_all(dir); }
+    /// `cloneOrFetchSha`.
+    fn clone_or_sha(&self, url: &str, dir: &str, git_ref: Option<&str>, protocols: &str, extra: &Extra) -> Result<(), String> {
+        Self::emptied(dir);
+        let said = match Git::new(&self.base, protocols, extra, self.limit).clone(url, dir, git_ref) { Ok(()) => return Ok(()), Err(m) => m };
+        let Some(sha) = git_ref.filter(|r| pat::sha(r) && missing_ref(&said)) else { return Err(said) };
+        Self::emptied(dir);
+        Git::new(&self.base, TOP_LEVEL, extra, self.limit).clone_sha(url, dir, sha)
+    }
+
+    /// `cloneIntoTempDir`: where it came from in the end, and what git was given for it.
+    fn fill(&self, dir: &str, url: &str, git_ref: Option<&str>, sub: Option<&str>) -> R<(String, Extra)> {
+        let token = token_for(url, self.env);
+        let extra = token.as_ref().map(|t| t.extra.clone()).unwrap_or_default();
+        let hidden = |m: String| token.as_ref().map_or(m.clone(), |t| t.secrets.iter().fold(m, |m, s| m.replace(s.as_str(), "[REDACTED]")));
+        if let Some(p) = sparse_path(sub).filter(|_| re!(r"(?i)^(?:https?://|ssh://|git@)").is_match(url))
+            && sparse_clone(&Git::new(&self.base, TOP_LEVEL, &extra, self.limit), url, dir, p, git_ref).is_ok() { return Ok((url.into(), extra)) }
+        let said = match self.clone_or_sha(url, dir, git_ref, TOP_LEVEL, &extra) { Ok(()) => return Ok((url.into(), extra)), Err(m) => hidden(m) };
         if said.contains(TIMED_OUT) {
             return Err(coded!(SKILLS_GIT_CLONE_TIMEOUT, "Clone timed out after {}s. Common causes:\n  - Large repository: raise the timeout with SKILLS_CLONE_TIMEOUT_MS=600000 (10m)\n  - Slow network: retry, or clone manually and pass the local path to 'skills add'\n  - Private repo without credentials: ensure auth is configured\n      - For SSH: ssh-add -l (to check loaded keys)\n      - For HTTPS: gh auth status (if using GitHub CLI)", (self.limit.as_millis() as f64 / 1000.0).round()))
         }
         let repo = hub(url, self.env);
+        if said == NO_GIT { return Err(coded!(SKILLS_GIT_CLONE_FAILED, "Failed to clone {url}: Git was not found.\nInstall Git or add it to your PATH, then run `git --version` to verify.")) }
         if !auth_failure(&said) { return Err(coded!(SKILLS_GIT_CLONE_FAILED, "Failed to clone {url}: {said}")) }
+        if token.is_some() && self.clone_or_sha(url, dir, git_ref, TOP_LEVEL, &vec![]).is_ok() { return Ok((url.into(), vec![])) }
         if let Some(repo) = &repo && url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && is_github_host(&crate::parse::host_of(&u), self.env)) {
             Self::emptied(dir);
-            if gh_clone(repo, dir, git_ref, &self.base, self.limit) { self.submodules(dir, url, &[]); return Ok(()) }
-            Self::emptied(dir);
-            let ssh = [("GIT_SSH_COMMAND", self.env.get("GIT_SSH_COMMAND").unwrap_or("ssh -o BatchMode=yes"))];
-            let mut done = Git::new(&self.base, NETWORK, &ssh, self.limit).clone(&repo.ssh, dir, git_ref);
-            if let (Err(m), Some(sha)) = (&done, sha) && missing_ref(m) {
-                Self::emptied(dir);
-                done = Git::new(&self.base, TOP_LEVEL, &ssh, self.limit).clone_sha(&repo.ssh, dir, sha);
-            }
-            if done.is_ok() { self.submodules(dir, &repo.ssh, &ssh); return Ok(()) }
+            if gh_clone(repo, dir, git_ref, &self.base, self.limit) { return Ok((url.into(), vec![])) }
+            let ssh = vec![("GIT_SSH_COMMAND".to_string(), self.env.get("GIT_SSH_COMMAND").unwrap_or("ssh -o BatchMode=yes").to_string())];
+            if self.clone_or_sha(&repo.ssh, dir, git_ref, NETWORK, &ssh).is_ok() { return Ok((repo.ssh.clone(), ssh)) }
         }
         let host = repo.as_ref().map_or("github.com", |r| r.host.as_str());
         match &repo {
@@ -327,13 +401,13 @@ impl Cloner<'_> {
 
 /// `cloneRepo`: `url` at a branch, a tag or a full commit, in a new temp
 /// folder. `sub`: the only folder that is needed.
-pub fn clone(url: &str, git_ref: Option<&str>, sub: Option<&str>, submodules: Submodules, env: &Env) -> R<Scratch> {
+pub fn clone(url: &str, git_ref: Option<&str>, sub: Option<&str>, policy: Submodules, env: &Env) -> R<(Scratch, Origin)> {
     if re!(r"(?i)^ext::").is_match(url) { return Err(coded!(SKILLS_UNSUPPORTED_GIT_TRANSPORT, "Unsupported Git transport: ext")) }
     safe_arg(url, "URL", url)?;
     if let Some(r) = git_ref { safe_arg(r, "ref", url)? }
     let scratch = Scratch::new()?;
-    Cloner { env, base: env_for_other_repo(env), limit: Duration::from_millis(timeout_ms(env)), submodules }.fill(&scratch.0, url, git_ref, sub)?;
-    Ok(scratch)
+    let (from, extra) = Cloner { env, base: env_for_other_repo(env), limit: Duration::from_millis(timeout_ms(env)) }.fill(&scratch.0, url, git_ref, sub)?;
+    Ok((scratch, Origin { env: env.clone(), url: Some(from), extra, policy }))
 }
 
 /// `rev-parse --verify`, a full lowercase id or nothing.
@@ -351,7 +425,8 @@ pub fn remote_head(url: &str, git_ref: Option<&str>, env: &Env) -> Option<String
     let wants = match git_ref { Some(r) => vec![format!("refs/heads/{r}"), format!("refs/tags/{r}"), format!("refs/tags/{r}^{{}}")], None => vec!["HEAD".to_string()] };
     let mut args = vec!["ls-remote", "--", url];
     args.extend(wants.iter().map(String::as_str));
-    let env2 = env_for_other_repo(env).with("GIT_TERMINAL_PROMPT", "0").with("GIT_ALLOW_PROTOCOL", TOP_LEVEL).with("LC_ALL", "C");
+    let base = token_for(url, env).into_iter().flat_map(|t| t.extra).fold(env_for_other_repo(env), |e, (k, v)| e.with(&k, v));
+    let env2 = base.with("GIT_TERMINAL_PROMPT", "0").with("GIT_ALLOW_PROTOCOL", TOP_LEVEL).with("LC_ALL", "C");
     let r = run("git", &args, &env2, Duration::from_millis(timeout_ms(env).min(15_000))).ok().filter(|r| r.code == 0)?;
     let at = |name: &str| r.stdout.lines().find_map(|l| { let mut w = l.split_whitespace(); let (sha, n) = (w.next()?, w.next()?); (n == name && pat::sha(sha)).then(|| sha.to_lowercase()) });
     let Some(r) = git_ref else { return at("HEAD") };
@@ -359,19 +434,37 @@ pub fn remote_head(url: &str, git_ref: Option<&str>, env: &Env) -> Option<String
     if let (Some(b), Some(t)) = (&branch, &tag) && b != t { return None }
     branch.or(tag)
 }
+/// `listTreePaths`: what a commit holds at these paths: mode, id, path. Every folder on the way to `path` is asked about too.
+fn at_path(dir: &str, commit: &str, path: &str, only_folders: bool, env: &Env) -> Option<Vec<(String, String, String)>> {
+    let env = env_for_other_repo(env).with("GIT_OPTIONAL_LOCKS", "0");
+    let mut args = vec!["-C", dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree"];
+    if only_folders { args.push("-d") }
+    args.extend([commit, "--"]);
+    args.extend(path.match_indices('/').map(|(i, _)| &path[..i]).chain([path]));
+    let r = run("git", &args, &env, Duration::from_millis(timeout_ms(&env))).ok().filter(|r| r.code == 0)?;
+    Some(r.stdout.split('\0').filter_map(|e| { let (head, at) = e.split_once('\t')?; let mut w = head.split(' '); Some((w.next()?.into(), w.nth(1)?.into(), at.into())) }).collect())
+}
 /// `isGitPathMissing`: whether the commit checked out has neither the path nor anything but a folder on the way to it.
 pub fn path_missing(dir: &str, path: &str, env: &Env) -> bool {
-    let env = env_for_other_repo(env).with("GIT_OPTIONAL_LOCKS", "0");
-    let cuts: Vec<&str> = path.match_indices('/').map(|(i, _)| &path[..i]).chain([path]).collect();
-    let mut args = vec!["-C", dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD", "--"];
-    args.extend(cuts);
-    let Some(r) = run("git", &args, &env, Duration::from_millis(timeout_ms(&env))).ok().filter(|r| r.code == 0) else { return false };
-    !r.stdout.split('\0').any(|e| { let at = e.split_once('\t').map_or(e, |(_, p)| p); at == path || (e.starts_with("160000 ") || e.starts_with("120000 ")) && path.starts_with(&format!("{at}/")) })
+    at_path(dir, "HEAD", path, false, env).is_some_and(|l| l.iter().all(|(mode, _, at)| at != path && !(matches!(mode.as_str(), "160000" | "120000") && path.starts_with(&format!("{at}/")))))
 }
-/// `getGitTreeHash`: the tree of the folder that holds a repo's `SKILL.md`.
+/// `getGitTreeHash`: the tree of the folder that holds a repo's `SKILL.md`, through the submodules on the way to it.
 pub fn tree_hash(dir: &str, skill_path: &str, env: &Env) -> Option<String> {
     let p = skill_path.replace('\\', "/");
-    rev(dir, &p.rsplit_once('/').map_or("HEAD^{tree}".into(), |(folder, _)| format!("HEAD:{folder}")), env)
+    let mut folder = p.rsplit_once('/').map_or("", |(f, _)| f).to_string();
+    if !folder.is_empty() && folder.split('/').any(|s| matches!(s, "" | "." | "..")) || p.starts_with('/') { return None }
+    let (mut dir, mut commit) = (dir.to_string(), "HEAD".to_string());
+    for _ in 0..=9 {
+        if folder.is_empty() { return rev(&dir, &format!("{commit}^{{tree}}"), env) }
+        let list = at_path(&dir, &commit, &folder, true, env)?;
+        if let Some((_, sha, _)) = list.iter().find(|(mode, _, at)| mode == "040000" && *at == folder) { return Some(sha.clone()) }
+        let Some((_, sha, at)) = list.into_iter().find(|(mode, _, at)| mode == "160000" && (folder == *at || folder.starts_with(&format!("{at}/")))) else { return rev(&dir, &format!("{commit}:{folder}"), env) };
+        dir = join!(dir, at);
+        if fs::metadata(join!(dir, ".git")).is_err() || head(&dir, env).as_deref() != Some(&sha) { return None }
+        folder = folder[at.len()..].trim_start_matches('/').into();
+        commit = sha;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -387,6 +480,19 @@ mod tests {
     #[test]
     fn credentials_never_reach_the_screen() {
         assert_eq!([redacted("https://u:p@h/x@y"), redacted("u:p@h:x/y"), redacted("/a@b:c"), redacted("git@h:o/r")], ["https://h/x@y", "h:x/y", "/a@b:c", "h:o/r"]);
+    }
+    #[test]
+    fn a_token_goes_only_to_the_origin_it_is_for() {
+        let env = |l: &[(&str, &str)]| l.iter().fold(Env::default(), |e, (k, v)| e.with(k, *v));
+        let hub = env(&[("GITHUB_TOKEN", " t "), ("GITLAB_TOKEN", "g")]);
+        let t = token_for("https://github.com/o/r", &hub).unwrap();
+        assert_eq!(t.extra, [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader"), ("GIT_CONFIG_VALUE_0", "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46dA==")].map(|(k, v)| (k.to_string(), v.to_string())));
+        for bad in ["http://github.com/o/r", "https://u@github.com/o/r", "https://github.com.evil/o/r", "https://github.com:444/o/r", "https://example.com/o/r", "git@github.com:o/r", "https://github.com\\@x/o"] { assert!(token_for(bad, &hub).is_none(), "{bad}") }
+        assert!(token_for("https://gitlab.com/o/r", &hub).is_some());
+        let own = env(&[("CI_JOB_TOKEN", "j"), ("CI_SERVER_URL", "https://git.example.com/"), ("GIT_CONFIG_COUNT", "2")]);
+        assert_eq!(token_for("https://git.example.com/o/r", &own).unwrap().extra[1].0, "GIT_CONFIG_KEY_2");
+        assert!(token_for("https://gitlab.com/o/r", &own).is_none());
+        assert!(token_for("https://github.com/o/r", &env(&[("GH_TOKEN", "t"), ("GIT_CONFIG_PARAMETERS", "'http.extraHeader'='x'")])).is_none());
     }
     #[test]
     fn git_reads_no_option_from_a_ref_or_url() {

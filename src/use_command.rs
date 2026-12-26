@@ -76,7 +76,7 @@ fn pick(source: &str, selector: Option<&str>, names: &[String], matched: impl Fn
 
 /// `resolveUseSkill` and `materializeUseSkill`: the prompt; None when the user said no.
 fn prepare(cx: &Cx, given: &str, o: &Options, config: &Config, agent: Option<&Agent>) -> R<Option<String>> {
-    let s = parse::source(given, &cx.cwd, &cx.env, None)?;
+    let s = parse::add_source(given, &cx.cwd, &cx.env)?;
     if let (Some(a), Some(b)) = (&s.skill, &o.skill) && a.to_lowercase() != b.to_lowercase() { return Err(coded!(SKILLS_CONFLICTING_SKILL_SELECTORS, "Conflicting skill selectors: source selects \"{a}\" but --skill selects \"{b}\". Provide one selector.")) }
     let selector = o.skill.as_deref().or(s.skill.as_deref());
     let include_internal = selector.is_some() || config.flag("includeInternal") == Some(true);
@@ -106,13 +106,13 @@ fn prepare(cx: &Cx, given: &str, o: &Options, config: &Config, agent: Option<&Ag
         Kind::Local => { if !exists(&s.url) { return Err(coded!(SKILLS_LOCAL_PATH_NOT_FOUND, "Local path does not exist: {}", s.url)) } look(&s.url, s.subpath.as_deref())? }
         _ => match if !full_depth && blob::owner_allowed(&s) { blob::try_install(cx, &s, selector, include_internal, None)? } else { Err(NoBlob::Other) } {
             Ok(mut b) => { let l = std::mem::take(&mut b.skills); _blob = Some(b); l.into_iter().map(|s| Skill { whole: true, ..s }).collect() }
-            Err(_) => { let c = source::checkout(&cx.f, &Source { subpath: None, ..s.clone() }, cx.submodules, &cx.env)?; let l = look(&c.root, s.subpath.as_deref())?; _clone = Some(c); l }
+            Err(_) => { let c = source::checkout(&cx.f, &Source { subpath: None, ..s.clone() }, cx.submodules, &cx.env)?.with_submodules(); let l = look(&c.root, s.subpath.as_deref())?; _clone = Some(c); l }
         },
     };
     let skill = one(skills)?;
     if !o.bypass && let Some((_, f)) = audit::flags(cx, &[(&s, vec![&skill])]).first() {
         let ask = |name: &str| format!("Use {name} with {} anyway?", agent.map_or("", |a| a.name));
-        if !f.go_on(if agent.is_some() && prompt::tty() { Some(&ask) } else { None }) { ui::err_line(&format!("Skipped {}", discover::sanitize_metadata(&f.name))); return Ok(None) }
+        if !f.go_on(if agent.is_some() && prompt::tty() && cx.caller().is_none() { Some(&ask) } else { None }, false)? { ui::err_line(&format!("Skipped {}", discover::sanitize_metadata(&f.name))); return Ok(None) }
     }
     write(&skill).map(Some)
 }
