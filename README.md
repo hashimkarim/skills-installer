@@ -5,7 +5,7 @@ program that installs agent skills, with no Node. It takes the same
 arguments, asks the same questions and leaves the same files, links and lock
 files, so you can move between the two in either direction.
 
-It matches skills 1.11.0 in full: every command, option, setting, prompt and
+It matches skills 1.12.2 in full: every command, option, setting, prompt and
 exported function. [docs/parity.md](docs/parity.md) says how that is checked
 and lists the differences that are left. The main one is telemetry: nothing
 goes to skills.sh, and this tool's own can be turned off
@@ -17,6 +17,7 @@ skills add OWNER/REPO@SKILL -g -y          # one skill, for you, asking nothing
 skills list
 skills update
 skills remove SKILL
+skills install                             # what skills-lock.json names
 skills find WORDS
 skills --help                              # everything else
 ```

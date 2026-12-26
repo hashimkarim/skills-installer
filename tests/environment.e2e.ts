@@ -26,7 +26,7 @@ before(async () => {
 });
 
 describe("where agents keep their skills", { concurrency: 8 }, () => {
-  const HOMES = { AUTOHAND_HOME: "autohand-code", CLAUDE_CONFIG_DIR: "claude-code", CODEX_HOME: "codex", GROK_HOME: "grok", HERMES_HOME: "hermes-agent", SARVAM_HOME: "sarvam-code", VIBE_HOME: "mistral-vibe", REASONIX_HOME: "reasonix" };
+  const HOMES = { AUTOHAND_HOME: "autohand-code", CLAUDE_CONFIG_DIR: "claude-code", CODEX_HOME: "codex", GROK_HOME: "grok", HERMES_HOME: "hermes-agent", SARVAM_HOME: "sarvam-code", VIBE_HOME: "mistral-vibe", REASONIX_HOME: "reasonix", QWEN_HOME: "qwen-code", OPENCLAW_HOME: "openclaw", OPENCLAW_STATE_DIR: "openclaw", HERMES_DATA_DIR_SUFFIX: "hermes-agent" };
   for (const [name, agent] of Object.entries(HOMES)) for (const value of ["elsewhere", " elsewhere ", " "]) {
     run(`with ${name}=${JSON.stringify(value)}`, ["add", "./lone", "-g", "-y", "-a", agent], { [name]: value }, { prepare: (h) => write(h, { "lone/SKILL.md": skillMd("lone") }) });
     run(`with ${name}=${JSON.stringify(value)}`, ["add", "./lone", "-g", "-y"], { [name]: value }, { agents: [], prepare: (h) => { write(h, { "lone/SKILL.md": skillMd("lone") }); mkdirSync(join(h, "elsewhere"), { recursive: true }); } });
@@ -70,9 +70,30 @@ describe("git", { concurrency: 8 }, () => {
   run("with a wrong GIT_CONFIG_COUNT", ["add", url, "-g", "-y"], { ...two, GIT_CONFIG_COUNT: "x" }, { prepare: none, leaves: false });
   run("with settings in GIT_CONFIG_PARAMETERS", ["add", url, "-g", "-y"], { GIT_CONFIG_PARAMETERS: `'url.${to}.insteadOf'='https://git.example.com/' 'protocol.file.allow'='always'` }, { prepare: none });
   run("with GIT_SSH_COMMAND", ["add", "git@git.example.com:o/pack.git", "-g", "-y"], { GIT_SSH_COMMAND: "echo called >> \"$HOME/ssh.txt\"; false" }, { leaves: false });
+  // What git is told of the tokens there are, by a git that writes it down.
+  const LAB = "https://gitlab.com/o/pack", OWN = "https://lab.example.com/o/pack.git", secrets = /s3cret/;
+  for (const [address, vars, token] of [
+    ["https://github.com/o/pack", { GITHUB_TOKEN: "s3cret-hub", GITLAB_TOKEN: "s3cret-lab" }, "x-access-token:s3cret-hub"], ["https://github.com/o/pack", { GH_TOKEN: " s3cret-gh " }, "x-access-token:s3cret-gh"], ["https://github.com/o/pack", { GITHUB_TOKEN: "s3cret-hub", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "X: y" }],
+    [LAB, { GITLAB_TOKEN: "s3cret-lab", GITHUB_TOKEN: "s3cret-hub" }, "oauth2:s3cret-lab"], [LAB, { CI_JOB_TOKEN: "s3cret-job" }, "gitlab-ci-token:s3cret-job"], [LAB, { GITLAB_TOKEN: "s3cret-lab", CI_SERVER_URL: "https://lab.example.com" }], [LAB, { GITHUB_TOKEN: "s3cret-hub" }],
+    [OWN, { CI_JOB_TOKEN: "s3cret-job", CI_SERVER_URL: "https://lab.example.com/" }, "gitlab-ci-token:s3cret-job"], [OWN, { CI_JOB_TOKEN: "s3cret-job", CI_SERVER_URL: "http://lab.example.com" }], [OWN, { GITLAB_TOKEN: "s3cret-lab" }], [url, { GITLAB_TOKEN: "s3cret-lab", GITHUB_TOKEN: "s3cret-hub", CI_JOB_TOKEN: "s3cret-job" }],
+  ] as [string, NodeJS.ProcessEnv, string?][]) if (process.platform !== "win32") test(`what git is told for ${address} with ${JSON.stringify(vars)}`, opts, async () => {
+    const [a, b] = await Promise.all([theirs, ours].map(async (program) => {
+      const h = home(AGENTS);
+      hub.use(h, "https://github.com/", "https://gitlab.com/", "https://lab.example.com/", "https://git.example.com/");
+      write(h, { "bin/git": { run: `#!/bin/sh\ncase " $* " in *" clone "*|*" fetch "*) env | grep "^GIT_CONFIG_[CKV]" >> "$HOME/told.txt"; echo "ran" >> "$HOME/told.txt";; esac\nPATH="$REST" exec git "$@"\n` } });
+      const r = await program(h, h, ["add", address, "-g", "-y"], { ...web.env, ...vars, REST: process.env.PATH, PATH: `${join(h, "bin")}${delimiter}${process.env.PATH}` });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout + r.stderr, secrets);
+      return [...new Set(readFileSync(join(h, "told.txt"), "utf8").split("\n"))].sort();
+    }));
+    assert.deepEqual(b, a);
+    assert.deepEqual(b.flatMap((l) => /AUTHORIZATION: basic (.*)/.exec(l)?.[1] ?? []).map((x) => Buffer.from(x, "base64").toString()), token ? [token] : []);
+    const own = new URL(address).origin;
+    for (const l of b.filter((l) => l.startsWith("GIT_CONFIG_KEY_") && l.includes("https://"))) assert.ok(l.includes(`=http.${own}/`), `${l} for ${own}`);
+  });
   run("inside another repo", ["add", "o/pack", "-g", "-y"], { GIT_DIR: "/nowhere", GIT_WORK_TREE: "/nowhere", GIT_INDEX_FILE: "/nowhere/i" });
   if (process.platform !== "win32") run("with a git that may not be run, and one further on that may", ["add", url, "-g", "-y"], { ...two, PATH: `../bad${delimiter}bad${delimiter}${process.env.PATH}` }, { prepare: (h: string) => write(h, { "bad/git": "#!/bin/sh\nexit 9\n" }) });
-  run("with no git to run", ["add", url, "-g", "-y"], { PATH: "/nowhere" }, { leaves: false, words: "how a missing program is told of is Node's" });
+  run("with no git to run", ["add", url, "-g", "-y"], { PATH: "/nowhere" }, { leaves: false });
 });
 
 test("how many are asked at once", opts, async () => {

@@ -1,4 +1,4 @@
-//! A source as people type it, read as skills@1.11.0's parser chunk reads it:
+//! A source as people type it, read as skills@1.12.2's parser chunk reads it:
 //! `owner/repo`, URLs, local folders, git remotes, websites. The order the
 //! forms are tried in decides what a text means, so it is the tool's.
 
@@ -264,7 +264,7 @@ mod tests {
     use super::*;
     use crate::json::Json;
 
-    /// tests/data/sources.json: texts, and what skills@1.11.0's own parser answers for each (tests/golden.e2e.ts).
+    /// tests/data/sources.json: texts, and what skills@1.12.2's own parser answers for each (tests/golden.e2e.ts).
     #[test]
     fn every_source_reads_as_the_tool_reads_it() {
         let file = crate::json::parse(include_str!("../tests/data/sources.json")).unwrap();

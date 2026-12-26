@@ -94,6 +94,7 @@ describe("add", { concurrency: 6 }, () => {
   ask("globally, as copies", ["add", "o/lone"], [[SCOPE, DOWN], ["", ENTER], [AGENTS_Q, ENTER], [MODE, DOWN], ["", ENTER], [GO, ENTER]], { prepare: settled });
   ask("other agents, searched for", ["add", "o/lone"], [[SCOPE, ENTER], [AGENTS_Q, DOWN], ["", SPACE], ["", DOWN], ["", SPACE], ["", UP], ["", "c"], ["", "u"], ["", "r"], ["", SPACE], ["", "zzz"], ["", BACK], ["", "\x15"], ["", BACK + BACK + BACK + BACK + BACK], ["", "\x01"], ["", "\x01"], ["", SPACE], ["", ENTER], [MODE, ENTER], [GO, ENTER]], { prepare: settled });
   ask("with the agents chosen last time", ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ["windsurf", "claude-code", "nope"] }) }) });
+  for (const scope of ["global", "project", "odd"]) ask(`where the scope chosen last time was ${scope}`, ["add", "o/lone"], usual, { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedScope: scope }) }) });
   ask("with only agents of the shared folder chosen last time", ["add", "o/lone"], [[SCOPE, ENTER], [AGENTS_Q, ENTER], [GO, ENTER]], { prepare: (h) => write(h, { ".agents/.skill-lock.json": JSON.stringify({ version: 3, skills: {}, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ["windsurf", "roo", "nope"] }) }) });
   ask("", ["add", "o/lone", "-g"], [[AGENTS_Q, ENTER], [MODE, ENTER], [GO, "n"]], { prepare: settled });
   ask("", ["add", "o/lone", "-p", "--copy"], [[AGENTS_Q, ENTER], [GO, LEFT], ["", ENTER]], { prepare: settled });
@@ -153,6 +154,13 @@ describe("remove, update and sync", { concurrency: 6 }, () => {
   ask("escape", ["sync"], [[AGENTS_Q, ESC]], { prepare: pkg });
   ask("", ["sync", "-a", "claude-code"], [["Proceed", ENTER]], { prepare: pkg });
   ask("", ["install"], [], { prepare });
+  const old = (h: string) => write(h, { "proj/.codex/skills/one/SKILL.md": skillMd("one"), "proj/.codex/skills/two/SKILL.md": skillMd("two") });
+  ask("yes", ["migrate", "--all"], [["Apply 2", ENTER]], { prepare: old, leaves: /\.agents\/skills\/two/ });
+  ask("no", ["migrate", "--all"], [["Apply 2", "n"]], { prepare: old });
+  ask("escape", ["migrate", "--all"], [["Apply 2", ESC]], { prepare: old });
+  ask("where an agent runs it", ["migrate", "--all"], [["Apply 2", ENTER]], { prepare: old, env: { AI_AGENT: "claude-code" } });
+  ask("", ["migrate", "--all", "-y"], [], { prepare: old });
+  ask("on a terminal", ["update", "-g", "-y", "--json"], [], { prepare });
 });
 
 describe("find and use", { concurrency: 6 }, () => {
@@ -161,6 +169,8 @@ describe("find and use", { concurrency: 6 }, () => {
   ask("nothing found, then enter", ["f"], [["Search skills", "xy"], ["No skills", ENTER]], { prepare: settled });
   ask("more than fit, then ctrl-c", ["search"], [["Search skills", "ma"], ["s0", DOWN + DOWN], ["", "\x0e"], ["", "\x10"], ["", DOWN.repeat(12)], ["", CTRL_C]], { prepare: settled });
   ask("with words", ["find", "lo"], []);
+  ask("pasted, cleared and typed again", ["find"], [["Search skills", "lone thing"], ["", "\x15"], ["", "lo"], ["1.2K", "\x17"], ["", "ma"], ["s0", "\x1b[F"], ["", "\x1b[H"], ["", ESC]], { prepare: settled });
+  ask("with settings that choose for it", ["find"], [["Search skills", "lo"], ["1.2K", ENTER], [AGENTS_Q, ENTER], [GO, ENTER]], { prepare: (h) => { settled(h); write(h, { ".config/skills/config.yaml": "scope: global\nmode: copy\n" }); } });
   ask("where an agent runs it", ["find"], [], { env: { AI_AGENT: "x" } });
   const env = { PATH: `../bin:${process.env.PATH}` }, prepare = (h: string) => write(h, { "bin/claude": { run: '#!/bin/sh\necho "got $#: $1" | head -3\n' } });
   ask("no to a flagged one", ["use", "o/lone", "--audit", "-a", "claude-code"], [["anyway?", ENTER]], { env, prepare });

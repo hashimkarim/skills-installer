@@ -42,7 +42,7 @@ for (const args of [[], ["-g"], ["-y"], ["-g", "-y"], ["--dry-run"], ["-g", "--d
 for (const [args, says] of [[["--bogus"], /Unknown option/], [["-p"], /Unknown option/], [["--help"], /./]] as const) run("", ["migrate", ...args], { says, where: ["home"] });
 run("in CI", ["migrate"], { env: { CI: "1" } });
 run("in colour", ["migrate", "-y", "--all"], { env: { FORCE_COLOR: "1" } });
-run("with the settings global", ["migrate", "-y"], { where: ["project"], change: (h) => write(h, { "proj/skills.config.yaml": "scope: global\n" }) });
+run("with the settings global", ["migrate", "-y"], { where: ["project"], change: (h) => write(h, { ".config/skills/config.yaml": "scope: global\n" }) });
 for (const more of [[], ["--json"]]) {
   run("with a broken lock", ["migrate", "-y", ...more], { change: (h) => write(h, { "proj/skills-lock.json": "{", "skills-lock.json": "{" }) });
   run("with a broken lock", ["migrate", "-y", "-g", ...more], { where: ["home"], change: (h) => write(h, { ".agents/.skill-lock.json": "{" }) });
