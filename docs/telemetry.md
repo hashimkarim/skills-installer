@@ -3,7 +3,9 @@
 `skills-installer` counts installs, updates and removals of public skills, to
 show which ones are popular. It is on unless you turn it off.
 
-**There is no server yet, so this version sends nothing** and shows no notice.
+It goes to `https://telem.skillpedia.dev/v1`, run by this project's author. What
+runs there is [server/counts.ts](../server/counts.ts): it keeps one number a day
+for each kind of event, and neither stores nor logs the address it came from.
 
 ## What is sent
 

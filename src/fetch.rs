@@ -71,8 +71,6 @@ impl Fetcher {
     }
     /// Whether a test's stand-in answers for GitHub: it serves tarballs, not git.
     pub fn stand_in(&self) -> bool { self.base.is_some() }
-    /// Whether one answers for all of the web.
-    pub fn all_stands_in(&self) -> bool { self.net.is_some() }
     pub fn rate_limited(&self) -> bool { self.rate_limited.load(Relaxed) }
 
     /// `fetchFirstGitHubApi`: the first of these endpoints of `repo` whose answer `parse` takes. One that GitHub

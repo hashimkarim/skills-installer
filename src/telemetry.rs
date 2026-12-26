@@ -13,8 +13,8 @@ use crate::json::Json;
 use crate::parse::{Kind, Source};
 use crate::{join, obj, ui};
 
-/// Where it goes. None: there is no server yet, so nothing is sent, kept or said.
-const SERVER: Option<&str> = None;
+/// Where it goes: server/counts.ts.
+const SERVER: &str = "https://telem.skillpedia.dev/v1";
 const LIMIT: Duration = Duration::from_secs(2);
 const NOTICE: &str = "\
 skills-installer counts installs of public skills to show which ones are popular.
@@ -39,8 +39,6 @@ pub fn count_locked(cx: &Cx, what: &'static str, entry: &Json, name: &str, agent
 
 /// Sends what was counted, at the end of a run. The first time, only says that it will.
 pub fn send(cx: &Cx) {
-    // A test's server, which can only be on this machine: every address is sent there.
-    let Some(to) = cx.env.some("SKILLS_INSTALLER_TELEMETRY").filter(|_| cx.f.all_stands_in()).or(SERVER) else { return };
     let out = |k: &str| cx.env.some(k).is_some_and(|v| !matches!(js::trim(v).to_lowercase().as_str(), "0" | "false"));
     let seen = cx.counts.seen.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
     if seen.is_empty() || !cx.counts.on || out("DISABLE_TELEMETRY") || out("DO_NOT_TRACK") { return }
@@ -55,5 +53,5 @@ pub fn send(cx: &Cx) {
     let public = |repo: &str| cx.repo(&Source { kind: Kind::Github, url: format!("https://github.com/{repo}.git"), git_ref: None, subpath: None, skill: None }).is_some_and(|r| r.private == Some(false));
     let list: Vec<Json> = seen.into_iter().filter(|e| public(&e.repo))
         .map(|e| Json::Obj(obj! { "event" => e.what, "skill" => e.skill, "repo" => e.repo, "agents" => e.agents, "version" => env!("CARGO_PKG_VERSION") })).collect();
-    if !list.is_empty() { cx.f.post(to, &Json::Arr(list).stringify(""), LIMIT) }
+    if !list.is_empty() { cx.f.post(SERVER, &Json::Arr(list).stringify(""), LIMIT) }
 }

@@ -8,14 +8,14 @@ import { BIN, envOf, exec, home, Hub, ok, skillMd, write } from "./lib.ts";
 import { Net } from "./net.ts";
 
 const skip = process.platform === "win32" && "no terminal to be had";
-const TO = "https://counts.example.com/v1", VERSION = "0.1.0";
+const TO = "https://telem.skillpedia.dev/v1", VERSION = "0.1.0";
 const hub = new Hub(), web = new Net();
 const PTY = new URL("terminal.py", import.meta.url).pathname;
 let h = "", up = true, visible = true;
 
 /** Runs in a terminal, or with its output taken when `piped`. */
 async function run(args: string[], env: NodeJS.ProcessEnv = {}, piped = false): Promise<string> {
-  const e = envOf(h, { TERM: "xterm-256color", ...web.env, SKILLS_INSTALLER_TELEMETRY: TO, ...env });
+  const e = envOf(h, { TERM: "xterm-256color", ...web.env, ...env });
   if (piped) return ok(await exec(BIN, args, h, e));
   const r = JSON.parse(ok(await exec("python3", [PTY, JSON.stringify({ argv: [BIN, ...args], cwd: h, env: e, cols: 100, rows: 60, steps: [] })], h, process.env)));
   assert.equal(r.code, 0, r.out.join(""));
@@ -30,7 +30,7 @@ before(async () => {
   if (skip) return;
   await web.start();
   web.github(hub, { visible: () => visible });
-  web.hosts["counts.example.com"] = () => (up ? { body: "{}" } : { status: 500 });
+  web.hosts["telem.skillpedia.dev"] = () => (up ? { body: "{}" } : { status: 500 });
   await hub.repo("o/pack", { "skills/one/SKILL.md": skillMd("one"), "skills/two/SKILL.md": skillMd("two") });
   await hub.repo("o/moves", { "skills/m/SKILL.md": skillMd("m") });
 });
@@ -92,9 +92,4 @@ test("a server that fails changes nothing", { skip }, async () => {
   await run(add);
   assert.equal(web.posted.length, 1);
   assert.ok(existsSync(join(h, ".claude", "skills", "one", "SKILL.md")));
-});
-
-test("with no server to send to, nothing is said, kept or sent", { skip }, async () => {
-  assert.doesNotMatch(await run(add, { SKILLS_INSTALLER_TELEMETRY: "" }), /counts installs/);
-  assert.ok(!told());
 });
