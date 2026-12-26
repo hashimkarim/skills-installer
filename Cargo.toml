@@ -6,7 +6,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-# The two names the npm package installs.
+# The two names the npm package installs. src/bin has this project's own.
 [[bin]]
 name = "skills"
 path = "src/main.rs"

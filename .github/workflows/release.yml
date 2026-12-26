@@ -30,14 +30,16 @@ jobs:
       - run: rustup target add "$TARGET"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target "$TARGET"
+      - run: cargo build --release --locked --bin skills --target "$TARGET"
       - name: It starts
         run: ./target/$TARGET/release/skills --version
       - name: Pack
         run: |
           name="skills-installer-$TARGET"; mkdir "$name"
           exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
-          cp "target/$TARGET/release/skills$exe" "target/$TARGET/release/add-skill$exe" README.md LICENSE* "$name/"
+          cp "target/$TARGET/release/skills$exe" README.md LICENSE* "$name/"
+          # One program under every name: links, which a tar keeps as links.
+          for as in add-skill skillpedia sp skp; do ln "$name/skills$exe" "$name/$as$exe"; done
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v7
         with:

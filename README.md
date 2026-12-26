@@ -21,8 +21,10 @@ skills find WORDS
 skills --help                              # everything else
 ```
 
-It is installed under both of the real tool's names, `skills` and
-`add-skill`. Where the real tool's hints say `npx skills`, these say `skills`.
+`skillpedia`, `sp` and `skp` are the same command: `sp add OWNER/REPO`. So is
+`add-skill`, the real tool's other name. Hints and help always say `skills`,
+where the real tool's say `npx skills`. If another program on your computer is
+already called `sp`, use one of the others.
 
 As a library, it has what the npm package exports, under Rust's spelling of
 the names:
