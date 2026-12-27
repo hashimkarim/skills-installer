@@ -82,7 +82,7 @@ pub fn run(cx: &Cx, o: &Options, cfg: &Config) -> R<()> {
     if all.is_empty() {
         if frozen { ui::error("Cannot install with --frozen-lockfile because skills-lock.json is absent or has no skills"); ui::fail(); return Ok(()) }
         ui::warning("No project skills found in skills-lock.json");
-        ui::info(format!("Add project-level skills with {} (without {})", pc::cyan("skills add <package>"), pc::cyan("-g")));
+        ui::info(format!("Add project-level skills with {} (without {})", pc::cyan(crate::host::named("skills add <package>")), pc::cyan("-g")));
         return Ok(());
     }
     let list = match agents_for(cx, cfg, &o.agents) { Ok(l) => l, Err(e) => { ui::error(ui::format_error(&e)); ui::fail(); return Ok(()) } };

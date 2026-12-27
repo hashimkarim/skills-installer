@@ -258,6 +258,6 @@ pub fn notice(cx: &Cx, global: bool, installing: &[String]) -> Option<Notice> {
             let was = if global { Some(pin.clone()) } else { tree(repo, pin)?.and_then(|t| locks::tree_hash(&t, path)) };
             if was.is_some_and(|w| w != now) { n += 1 }
         }
-        (n > 0).then(|| format!("{n} {} {} new updates. Run `skills update {}` to update them.", if global { "global" } else { "project" }, if n == 1 { "skill has" } else { "skills have" }, if global { "-g" } else { "-p" }))
+        (n > 0).then(|| format!("{n} {} {} new updates. Run `{} update {}` to update them.", if global { "global" } else { "project" }, if n == 1 { "skill has" } else { "skills have" }, crate::host::name(), if global { "-g" } else { "-p" }))
     }))
 }

@@ -8,7 +8,7 @@ use crate::fs::{Error, R};
 use crate::prompt::{self, Item};
 use crate::ui;
 
-const NAMES: [&str; 4] = ["skillpedia", "sp", "skp", "add-skill"];
+const NAMES: [&str; 2] = ["skills-installer", "si"];
 
 /// The program, and the folder its other names go in: its own.
 struct Place { exe: PathBuf, dir: PathBuf }

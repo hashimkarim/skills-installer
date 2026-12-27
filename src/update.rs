@@ -32,7 +32,7 @@ pub fn parse(args: &[String]) -> R<Options> {
 
 fn reset() -> String { sgr("0") }
 fn dimmed(s: &str) -> String { format!("{}{s}{}", sgr("38;5;102"), reset()) }
-fn plain(s: &str) -> String { format!("{}{s}{}", sgr("38;5;145"), reset()) }
+fn plain(s: &str) -> String { format!("{}{}{}", sgr("38;5;145"), crate::host::named(s), reset()) }
 fn dim(s: impl AsRef<str>) { ui::line(&dimmed(s.as_ref())) }
 fn say(s: impl AsRef<str>) { ui::line(&plain(s.as_ref())) }
 fn clear_line() -> &'static str { if std::io::IsTerminal::is_terminal(&std::io::stdout()) { "\r\x1b[K" } else { "" } }
@@ -963,7 +963,7 @@ fn in_words(cx: &Cx, o: &Options, cfg: &Config) -> R<()> {
         if let Some(s) = l.iter().find(|n| n.contains('/')) { ui::line(&format!("{} {}", dimmed("To filter by source, run"), plain(&format!("skills {word} --source {s}")))) }
     }
     ui::line("");
-    let command = |c: &str| format!("{}{c}{}{}", sgr("1"), reset(), sgr("38;5;145"));
+    let command = |c: &str| format!("{}{}{}{}", sgr("1"), crate::host::named(&format!("{c} ")).trim_end(), reset(), sgr("38;5;145"));
     if ok > 0 { say(format!("✓ Updated {ok} skill(s)")) }
     if failed > 0 { dim(format!("Failed to {word} {failed} skill(s)")); ui::fail() }
     if outdated > 0 { say(format!("{outdated} skill(s) can be updated; run {}{} to install", command("skills update"), if o.source.is_some() { " with the same filters" } else { "" })); ui::fail() }

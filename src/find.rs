@@ -63,7 +63,7 @@ pub fn run(cx: &Cx, o: &Options, errors: &[Error], cfg: &Config) -> R<()> {
         return Ok(());
     }
     if !prompt::tty() || cx.caller().is_some() {
-        ui::line(&["Tip: if running in a coding agent, follow these steps:", "  1) skills find [query] [--owner <owner>]", "  2) skills add <owner/repo@skill>", "", "Usage: skills find <query> [--owner <owner>]"].map(|l| if l.is_empty() { String::new() } else { dim(l) }).join("\n"));
+        ui::line(&["Tip: if running in a coding agent, follow these steps:", "  1) skills find [query] [--owner <owner>]", "  2) skills add <owner/repo@skill>", "", "Usage: skills find <query> [--owner <owner>]"].map(|l| if l.is_empty() { String::new() } else { dim(&crate::host::named(l)) }).join("\n"));
         return Ok(());
     }
     let Some(h) = pick(cx, owner) else { ui::line(&format!("{}\n", dim("Search cancelled"))); return Ok(()) };

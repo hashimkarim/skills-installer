@@ -113,7 +113,7 @@ fn unmanaged(cx: &Cx, at: &str, e: Option<&Json>) -> bool {
 }
 /// `blockedReason`.
 fn blocked(cx: &Cx, name: &str, l: &[&'static Agent], e: Option<&Json>) -> R<Option<String>> {
-    if let Some(e) = e.filter(|e| !owned(Some(e))) { return Ok(Some(format!("installed with `skills add` from {}", text(e, "source").unwrap_or("")))) }
+    if let Some(e) = e.filter(|e| !owned(Some(e))) { return Ok(Some(format!("installed with `{} add` from {}", crate::host::name(), text(e, "source").unwrap_or("")))) }
     let all = places(cx, name, l)?;
     Ok(all.iter().find_map(|p| foreign(cx, p, &all[0], e)))
 }
@@ -254,7 +254,7 @@ pub fn run(cx: &Cx, o: &mut Options, cfg: &Config) -> R<()> {
     let caller = cx.caller();
     if caller.is_some() { o.yes = true }
     ui::line("");
-    match caller { Some(name) => detected(name, "installing"), None => ui::intro(pc::bg_cyan(pc::black(" skills sync "))) }
+    match caller { Some(name) => detected(name, "installing"), None => ui::intro(pc::bg_cyan(pc::black(format!(" {} sync ", crate::host::name())))) }
     let mut sp = Spinner::new();
     sp.start("Scanning node_modules for skills…");
     let found = shipped::find(cx, o.recursive)?;

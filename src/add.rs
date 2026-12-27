@@ -19,7 +19,7 @@ use crate::resolve::{on_disk, resolve, Want};
 use crate::targets::{self, cancelled, Asked};
 use crate::ui::{self, pc, Spinner};
 use crate::wellknown::{self, Site};
-use crate::{audit, batch, coded, gitignore, glob, js, locks, notion, obj, telemetry};
+use crate::{audit, batch, coded, gitignore, glob, host, js, locks, notion, obj, telemetry};
 
 const SPEC: [Opt; 26] = [
     flag_s("global", 'g'), flag_s("project", 'p'), flag_s("yes", 'y'), flag_s("list", 'l'), flag("all"),
@@ -137,7 +137,7 @@ impl Add<'_> {
                 return Err(self.exit(1, Some(t)));
             }
             let words = [pc::bg_red(pc::white(pc::bold(" ERROR "))), pc::red("Missing required argument: source")].join(" ");
-            for l in ["", &words, "", &pc::dim("  Usage:"), &format!("    {} {} {}", pc::cyan("skills add"), pc::yellow("<source>"), pc::dim("[options]")), "", &pc::dim("  Example:"), &format!("    {} {}", pc::cyan("skills add"), pc::yellow("vercel-labs/agent-skills")), ""] { ui::info_line(l) }
+            for l in ["", &words, "", &pc::dim("  Usage:"), &format!("    {} {} {}", pc::cyan(host::named("skills add ").trim_end()), pc::yellow("<source>"), pc::dim("[options]")), "", &pc::dim("  Example:"), &format!("    {} {}", pc::cyan(host::named("skills add ").trim_end()), pc::yellow("vercel-labs/agent-skills")), ""] { ui::info_line(l) }
             return Err(self.exit(1, Some("Missing required argument: source".into())));
         };
         let o = &mut self.o;
@@ -173,7 +173,7 @@ impl Add<'_> {
         ui::info_line("");
         match cx.caller() {
             Some(name) => detected(name, "installing"),
-            None => { ui::intro(pc::bg_cyan(pc::black(" skills "))); if !prompt::tty() { self.say_tip() } }
+            None => { ui::intro(pc::bg_cyan(pc::black(format!(" {} ", host::name())))); if !prompt::tty() { self.say_tip() } }
         }
         if let Some(l) = self.o.agent.clone().filter(|l| !l.iter().any(|a| a == "*")) && let Err(e) = targets::check(&l, cfg) { return Err(self.fail(e, false)) }
         let mut sp = if self.o.json { Spinner::silent() } else { Spinner::new() };
@@ -324,6 +324,7 @@ impl Add<'_> {
             let e = audit::blocked(&critical.iter().map(|s| s.display().to_string()).collect::<Vec<_>>(), &url);
             return Err(self.fail(e, false));
         }
+        host::check(selected.iter().map(|s| (s.display(), s.path.as_str())));
         targets::proceed(self.o.yes, !risky, &plan.question(risky))?;
 
         sp.start("Installing skills…");
@@ -447,6 +448,7 @@ impl Add<'_> {
             Planned { name: k.name.clone(), plugin: None, extra }
         }).collect();
         let plan = output::plan(cx, &planned, &to.targets, mode, to.global, !yes, false);
+        host::check(found.skills.iter().map(|s| (s.display(), s.path.as_str())));
         targets::proceed(yes, true, &plan.question(false))?;
         let has_root = |a: &Agent| explicit || named.iter().any(|n| n == a.id);
         if pack && !renamed {
@@ -523,7 +525,7 @@ impl Add<'_> {
         if locks::dismiss(cx, ASKED).is_err() { return Ok(()) }
         match yes {
             None => {}
-            Some(false) => ui::message(pc::dim("You can install it later with: skills add vercel-labs/skills@find-skills")),
+            Some(false) => ui::message(pc::dim(host::named("You can install it later with: skills add vercel-labs/skills@find-skills"))),
             Some(true) => {
                 let to: Vec<String> = agents.iter().filter(|a| a.id != "replit").map(|a| a.id.to_string()).collect();
                 if to.is_empty() { return Ok(()) }
