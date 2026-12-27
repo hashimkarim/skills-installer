@@ -47,7 +47,7 @@ pub fn send(cx: &Cx) {
     let state = cx.var("XDG_STATE_HOME").unwrap_or_else(|| join!(cx.home, ".local", "state"));
     let told = join!(state, "skills-installer", "telemetry-notice");
     if crate::disk::metadata(&told).is_err() {
-        if !ui::quiet() && fs::mkdirs_for(&told).and_then(|()| fs::write(&told, "shown\n")).is_ok() { ui::err_line(&format!("\n{NOTICE}")) }
+        if !ui::quiet() && fs::mkdirs_for(&told).and_then(|()| fs::write(&told, "shown\n")).is_ok() { ui::err_line(&format!("\n{}", crate::host::named(NOTICE))) }
         return;
     }
     let public = |repo: &str| cx.repo(&Source { kind: Kind::Github, url: format!("https://github.com/{repo}.git"), git_ref: None, subpath: None, skill: None }).is_some_and(|r| r.private == Some(false));

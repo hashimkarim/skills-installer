@@ -164,6 +164,7 @@ pub fn bar() -> &'static str { or(BAR, "|") }
 /// `formatError`: a coded error with its fix, else the message.
 pub fn format_error(e: &Error) -> String {
     if !e.code.starts_with("SKILLS_") { return e.msg.clone() }
+    let e = &Error { msg: crate::host::named(&e.msg), fix: crate::host::named(&e.fix), ..e.clone() };
     let head = format!("{} {}", pc::bold(pc::red(format!("[{}]", e.code))), e.msg);
     if e.fix.is_empty() { head } else { format!("{head}\n{} {} {}", pc::dim("╰▶"), pc::dim("fix:"), e.fix) }
 }

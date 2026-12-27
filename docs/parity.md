@@ -29,7 +29,7 @@ variable it reads and everything its `index.mjs` exports.
 
 | | What | Cases in `tests/` |
 |---|---|---|
-| Commands | `add` (`a`), `use`, `remove` (`rm`, `r`), `list` (`ls`), `find` (`search`, `f`, `s`), `update` (`upgrade`), `check`, `install` (`i`, `experimental_install`), `migrate`, `init`, `sync` (`experimental_sync`), `config`; `--help`, `--version`; the program under both its names, `skills` and `add-skill` | `commands`, `parity`, `update`, `install`, `migrate`, `config` |
+| Commands | `add` (`a`), `use`, `remove` (`rm`, `r`), `list` (`ls`), `find` (`search`, `f`, `s`), `update` (`upgrade`), `check`, `install` (`i`, `experimental_install`), `migrate`, `init`, `sync` (`experimental_sync`), `config`; `--help`, `--version` | `commands`, `parity`, `update`, `install`, `migrate`, `config` |
 | Options | All of them, short and long, also those `--help` leaves out: `--metadata`, `--include-internal`, `--no-include-internal`, `--project` for `list` | the same |
 | Sources | GitHub in every spelling and under `GH_HOST`, GitLab, Azure, any git remote, submodules, private repos, local folders, websites with a `.well-known` index, downloads and archives, Notion | `sources`, `parity`, `environment` |
 | Agents | All of the tool's agents: how each is found, where it keeps skills, Eve's subagents and frontmatter, and the agent that is running the command | `parity`, `environment`, `golden` |
@@ -53,9 +53,9 @@ or its file modes, such as Notion's, are left out on Windows, and say so.
 | Difference | Why | Ends with |
 |---|---|---|
 | **The tool's telemetry isn't sent**, by the commands or the library. The options and settings about it are taken: they decide whether audits are asked for, and turn off [this tool's own](telemetry.md) | This tool counts for itself | Stays |
-| Only `skills` is installed. `skills aliases`, which the tool doesn't have, adds `add-skill` and this project's own names, and isn't in the help | Five names is a lot to put on somebody's computer | Stays |
+| Only `skills` is installed, not `add-skill`. `skills aliases`, which the tool doesn't have, adds `skills-installer` or `si`, and isn't in the help | One name is enough unless somebody asks for more | Stays |
 | Hints and help say `skills …`, not `npx skills …` | There is no npm package | Stays |
-| `--version` says `0.1.1 (matches skills 1.12.2)` | Both numbers matter | Stays |
+| `--version` says `0.1.2 (matches skills 1.12.2)` | Both numbers matter | Stays |
 | With no `git` to run, a GitHub repo comes from its tarball | The tool fails there. A tarball leaves out submodules and files marked `export-ignore` | Stays |
 | On Windows, a program such as `git` or `ntn` is looked for on the `PATH` alone | The tool runs one that is in the current folder first, which may be somebody else's repo | Stays |
 | An archive entry that goes through a link, or lands on an earlier entry, fails the install | It could otherwise write outside its folder | Stays |

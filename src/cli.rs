@@ -6,17 +6,19 @@ use crate::fs::{Error, R};
 use crate::prompt::NobodyThere;
 use crate::run::Env;
 use crate::ui::{self, sgr};
-use crate::{add, aliases, coded, config_command, find, init, install, list, migrate, remove, sync, telemetry, update, use_command};
+use crate::{add, aliases, coded, config_command, find, host, init, install, list, migrate, remove, sync, telemetry, update, use_command};
 
 fn painted(text: &str) -> String {
-    let mut t = text.to_string();
+    let mut t = host::named(text);
     for (k, code) in [("BOLD", "1"), ("CYAN", "36"), ("YELLOW", "33"), ("DIM", "38;5;102"), ("TEXT", "38;5;145"), ("RESET", "0"), ("G0", "38;5;250"), ("G1", "38;5;248"), ("G2", "38;5;245"), ("G3", "38;5;243"), ("G4", "38;5;240"), ("G5", "38;5;238")] { t = t.replace(&format!("{{{k}}}"), &sgr(code)) }
     t
 }
-fn logo() { ui::out(&painted(include_str!("text/logo.txt"))) }
+fn logo() { if !host::hosted() { ui::out(&painted(include_str!("text/logo.txt"))) } }
 pub fn config_help() { ui::out(&painted(include_str!("text/config.txt"))) }
 fn help() { ui::out(&painted(include_str!("text/help.txt"))) }
 
+/// The same for another program, which has these commands as its own.
+pub fn run_for(h: host::Host) -> i32 { host::set(h); run() }
 /// Runs a command line in this process; the exit code.
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
@@ -79,7 +81,7 @@ fn dispatch(cx: &mut Cx, args: &[String]) -> R<()> {
         }
         "remove" | "rm" | "r" => { let (names, o) = remove::parse(rest)?; let c = config(cx, rest, o.no_config, o.no_telemetry, None)?; remove::run(cx, names, o, &c) }
         "config" => config_command::run(cx, rest),
-        "aliases" => aliases::run(cx, rest),
+        "aliases" if !host::hosted() => aliases::run(cx, rest),
         "find" | "search" | "f" | "s" => {
             let (o, errors) = find::parse(rest);
             let c = if errors.is_empty() { config(cx, rest, false, false, None)? } else { Config::default() };

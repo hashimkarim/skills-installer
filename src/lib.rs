@@ -27,6 +27,7 @@ mod fs;
 mod git;
 mod gitignore;
 mod glob;
+mod host;
 mod http;
 mod init;
 mod install;
@@ -68,7 +69,9 @@ mod yaml_write;
 
 pub use api::*;
 #[doc(hidden)]
-pub use cli::run as cli;
+pub use cli::{run as cli, run_for as cli_for};
+#[doc(hidden)]
+pub use host::Host;
 pub use fs::{Error, R};
 pub use json::{Json, Map, Obj};
 pub use library::{add, add_from, list, list_from, update, Listed};

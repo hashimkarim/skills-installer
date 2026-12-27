@@ -30,10 +30,10 @@ skills find WORDS
 skills --help                              # everything else
 ```
 
-It is installed as `skills` only. `skills aliases` asks which other names you
-want for it: `skillpedia`, `sp`, `skp`, or `add-skill`, the real tool's other
-name. `skills aliases sp` adds one without asking. Hints and help always say
-`skills`, where the real tool's say `npx skills`.
+It is installed as `skills` only. `skills aliases` asks whether you also want
+`skills-installer` or `si`, and `skills aliases si` adds one without asking. In
+PowerShell `si` already means `Set-Item`. Hints and help always say `skills`,
+where the real tool's say `npx skills`.
 
 As a library, it has what the npm package exports, under Rust's spelling of
 the names:
