@@ -324,7 +324,6 @@ impl Add<'_> {
             let e = audit::blocked(&critical.iter().map(|s| s.display().to_string()).collect::<Vec<_>>(), &url);
             return Err(self.fail(e, false));
         }
-        host::check(selected.iter().map(|s| (s.display(), s.path.as_str())));
         targets::proceed(self.o.yes, !risky, &plan.question(risky))?;
 
         sp.start("Installing skills…");
@@ -448,7 +447,6 @@ impl Add<'_> {
             Planned { name: k.name.clone(), plugin: None, extra }
         }).collect();
         let plan = output::plan(cx, &planned, &to.targets, mode, to.global, !yes, false);
-        host::check(found.skills.iter().map(|s| (s.display(), s.path.as_str())));
         targets::proceed(yes, true, &plan.question(false))?;
         let has_root = |a: &Agent| explicit || named.iter().any(|n| n == a.id);
         if pack && !renamed {
